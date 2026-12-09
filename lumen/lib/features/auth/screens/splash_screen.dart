@@ -32,14 +32,20 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
 
   Future<void> _boot() async {
     final controller = ref.read(authControllerProvider.notifier);
+    String? restoreError;
     await Future.wait<void>([
-      controller.restore(),
+      controller.restore().catchError((Object error) {
+        restoreError = 'No se pudo restaurar la sesión de Keycloak: $error';
+      }),
       Future<void>.delayed(_minimumDuration),
     ]);
     if (!mounted) return;
     final authenticated =
         ref.read(authControllerProvider).status == AuthStatus.authenticated;
-    context.go(authenticated ? AppRoutes.loading : AppRoutes.login);
+    context.go(
+      authenticated ? AppRoutes.loading : AppRoutes.login,
+      extra: restoreError,
+    );
   }
 
   @override
@@ -58,7 +64,9 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
                 Text(
                   'Crónicas de una ciudad olvidada',
                   textAlign: TextAlign.center,
-                  style: AppTextStyles.body.copyWith(color: AppColors.textSecondary),
+                  style: AppTextStyles.body.copyWith(
+                    color: AppColors.textSecondary,
+                  ),
                 ),
                 const Spacer(flex: 2),
                 const Center(child: PixelLoadingDots(size: 14)),
@@ -69,7 +77,10 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
                   style: AppTextStyles.label,
                 ),
                 const Spacer(),
-                Text('Versión ${AppConfig.version}', style: AppTextStyles.caption),
+                Text(
+                  'Versión ${AppConfig.version}',
+                  style: AppTextStyles.caption,
+                ),
               ],
             ),
           ),

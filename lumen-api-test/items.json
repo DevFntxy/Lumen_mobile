@@ -1,0 +1,56 @@
+[
+  {
+    "id": "bateria",
+    "name": "Bateria",
+    "description": "Una bateria para recargar tu energia",
+    "stackable": false
+  },
+  {
+    "id": "chip_memoria",
+    "name": "Chip de Memoria",
+    "description": "Fragmentos de recuerdos",
+    "stackable": false
+  },
+  {
+    "id": "llave_acceso",
+    "name": "Llave de Acceso",
+    "description": "Abre cualquier puerta innacesible",
+    "stackable": true
+  },
+  {
+    "id": "upgrade_speed",
+    "name": "Modulo de Actualizacion (Speed)",
+    "description": "Aumenta la Velocidad de Movimiento en +25%",
+    "stackable": false
+  },
+  {
+    "id": "upgrade_health",
+    "name": "Modulo de Actualizacion (HP)",
+    "description": "Aumenta el Maximo de Vida en +100 HP",
+    "stackable": false
+  },
+  {
+    "id": "expansor_slots_base",
+    "name": "Script de Actualizacion",
+    "description": "Desbloquea 6 Slots del Inventario",
+    "stackable": true
+  },
+  {
+    "id": "reducer_slots_base",
+    "name": "Script Corrupto",
+    "description": "Bloquea 6 Slots del Inventario",
+    "stackable": true
+  },
+  {
+    "id": "expansor_slot_equip",
+    "name": "Script de Actualizacion",
+    "description": "Desbloquea 1 Slot de Equipamiento",
+    "stackable": true
+  },
+  {
+    "id": "reducer_slot_equip",
+    "name": "Script Corrupto",
+    "description": "Bloquea 1 Slot de Equipamiento",
+    "stackable": true
+  }
+]

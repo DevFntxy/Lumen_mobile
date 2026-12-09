@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#D3343C">
+  <meta name="description" content="LUMEN: companion PWA de misiones, inventario y progreso.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>LUMEN</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/Icon-192.png">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="stylesheet" href="styles.css?v=4">
+</head>
+<body>
+  <div class="scanlines" aria-hidden="true"></div>
+  <main id="app" class="app-shell" aria-live="polite"></main>
+  <nav class="bottom-nav" id="bottomNav" aria-label="Navegación principal"></nav>
+  <div id="installBanner" class="install-banner" hidden>
+    <span>Instalar LUMEN</span>
+    <button id="installButton" type="button">INSTALAR</button>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="detailDialog" class="detail-dialog">
+    <h2 id="detailTitle"></h2>
+    <p id="detailBody"></p>
+    <form method="dialog"><button class="secondary-button" type="submit">CERRAR</button></form>
+  </dialog>
+  <script src="app.js?v=4"></script>
+</body>
+</html>

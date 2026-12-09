@@ -1,12 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_repository_providers.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../models/achievement_collection.dart';
 import '../repositories/achievement_repository.dart';
-import '../repositories/mock_achievement_repository.dart';
 
 final achievementRepositoryProvider = Provider<AchievementRepository>(
-  (ref) => MockAchievementRepository(),
+  (ref) => ref.watch(apiAchievementRepositoryProvider),
 );
 
 final achievementsProvider = FutureProvider<AchievementCollection>((ref) async {

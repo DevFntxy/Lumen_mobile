@@ -1,12 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_repository_providers.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../models/codex_entry.dart';
 import '../repositories/codex_repository.dart';
-import '../repositories/mock_codex_repository.dart';
 
 final codexRepositoryProvider = Provider<CodexRepository>(
-  (ref) => MockCodexRepository(),
+  (ref) => ref.watch(apiCodexRepositoryProvider),
 );
 
 final codexCharactersProvider = FutureProvider<List<CodexEntry>>((ref) async {

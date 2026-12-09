@@ -1,12 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_repository_providers.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../models/leaderboard_entry.dart';
 import '../repositories/leaderboard_repository.dart';
-import '../repositories/mock_leaderboard_repository.dart';
 
 final leaderboardRepositoryProvider = Provider<LeaderboardRepository>(
-  (ref) => MockLeaderboardRepository(),
+  (ref) => ref.watch(apiLeaderboardRepositoryProvider),
 );
 
 final leaderboardProvider =

@@ -16,7 +16,6 @@ import '../../../core/widgets/screen_scaffold.dart';
 import '../../../core/widgets/status_console.dart';
 import '../models/app_settings.dart';
 import '../providers/settings_providers.dart';
-import '../widgets/change_password_sheet.dart';
 import '../widgets/language_picker_sheet.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -28,6 +27,17 @@ class SettingsScreen extends ConsumerStatefulWidget {
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen>
     with AsyncFormMixin<SettingsScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadSettings());
+  }
+
+  Future<void> _loadSettings() => runGuarded(
+    () => ref.read(settingsControllerProvider.notifier).load(),
+    progress: 'Cargando preferencias...',
+  );
+
   Future<void> _pickLanguage(AppSettings settings) async {
     final language = await showLanguagePickerSheet(
       context,
@@ -59,8 +69,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         backgroundColor: AppColors.surface,
         title: Text('Privacidad', style: AppTextStyles.heading),
         content: Text(
-          'Esta versión demo almacena los ajustes y el progreso solo en '
-          'memoria. No se envían datos a un servicio remoto.',
+          'Tus preferencias y el progreso del juego se sincronizan con el '
+          'servicio de LUMEN asociados a tu cuenta.',
           style: AppTextStyles.body,
         ),
         actions: [
@@ -72,6 +82,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       ),
     );
   }
+
+  void _openPasswordRecovery() => context.push(AppRoutes.recovery);
 
   @override
   Widget build(BuildContext context) {
@@ -170,9 +182,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                 ),
                 const SizedBox(height: 10),
                 PixelTile(
-                  title: 'Cambiar contraseña',
-                  subtitle: 'Actualiza la contraseña de tu cuenta',
-                  onTap: busy ? null : () => showChangePasswordSheet(context),
+                  title: 'Restablecer contraseña',
+                  subtitle: 'La administra Keycloak',
+                  onTap: busy ? null : _openPasswordRecovery,
                   trailing: const Icon(
                     Icons.chevron_right,
                     color: AppColors.textSecondary,

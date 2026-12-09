@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 // ignore_for_file: avoid_relative_lib_imports
+import '../lib/core/widgets/pixel_toggle.dart';
 import '../lib/features/about/screens/about_software_screen.dart';
 import '../lib/features/about/screens/about_team_screen.dart';
 import '../lib/features/achievements/models/achievement_collection.dart';
@@ -43,7 +44,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.bySemanticsLabel('Efecto CRT'));
+    await tester.tap(find.byType(PixelToggle).last);
     await tester.pumpAndSettle();
 
     expect(container.read(settingsControllerProvider).crtEnabled, isFalse);
@@ -62,7 +63,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Puntos disponibles'), findsOneWidget);
+    expect(find.text('PUNTOS DISPONIBLES'), findsOneWidget);
     expect(find.text('Impacto preciso'), findsOneWidget);
     expect(find.text('6'), findsOneWidget);
   });
@@ -204,12 +205,12 @@ void main() {
   testWidgets('Acerca de muestra ficha y créditos del equipo', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: AboutSoftwareScreen()));
     await tester.pumpAndSettle();
-    expect(find.text('Ficha técnica'), findsOneWidget);
+    expect(find.text('FICHA TÉCNICA'), findsOneWidget);
     expect(find.text('Flutter (Dart)'), findsOneWidget);
 
     await tester.pumpWidget(const MaterialApp(home: AboutTeamScreen()));
     await tester.pumpAndSettle();
-    expect(find.text('Equipo de desarrollo: DIMATREK'), findsOneWidget);
+    expect(find.text('EQUIPO DE DESARROLLO: DIMATREK'), findsOneWidget);
     expect(find.text('Derek Sesni'), findsOneWidget);
   });
 }

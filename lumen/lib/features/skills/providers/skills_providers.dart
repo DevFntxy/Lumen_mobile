@@ -1,19 +1,17 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/errors/app_failure.dart';
+import '../../../core/network/api_repository_providers.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../models/skill_tree.dart';
-import '../repositories/mock_skills_repository.dart';
 import '../repositories/skills_repository.dart';
 
 final skillsRepositoryProvider = Provider<SkillsRepository>(
-  (ref) => MockSkillsRepository(),
+  (ref) => ref.watch(apiSkillsRepositoryProvider),
 );
 
 final skillsControllerProvider =
-    AsyncNotifierProvider<SkillsController, SkillTree>(
-  SkillsController.new,
-);
+    AsyncNotifierProvider<SkillsController, SkillTree>(SkillsController.new);
 
 class SkillsController extends AsyncNotifier<SkillTree> {
   SkillsRepository get _repository => ref.read(skillsRepositoryProvider);

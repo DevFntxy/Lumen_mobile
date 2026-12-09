@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0C0D0C">
+  <title>Conectando con LUMEN</title>
+</head>
+<body>
+  <p id="status">Completando el inicio de sesión…</p>
+  <script>
+    const status = document.querySelector("#status");
+    const issuer = "http://127.0.0.1:8080/realms/lumen";
+    const clientId = "lumen-mobile";
+    const redirectUri = new URL("./redirect.html", location.href).href;
+    const params = new URLSearchParams(location.search);
+    const expectedState = sessionStorage.getItem("lumen_oidc_state");
+    const verifier = sessionStorage.getItem("lumen_oidc_verifier");
+    const code = params.get("code");
+
+    async function completeLogin() {
+      if (params.has("error")) throw new Error(params.get("error_description") || params.get("error"));
+      if (!code || !expectedState || params.get("state") !== expectedState || !verifier) {
+        throw new Error("La respuesta de autenticación no es válida. Intenta iniciar sesión de nuevo.");
+      }
+      const response = await fetch(`${issuer}/protocol/openid-connect/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          code,
+          code_verifier: verifier
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error_description || "Keycloak rechazó el inicio de sesión.");
+      sessionStorage.setItem("lumen_access_token", data.access_token);
+      sessionStorage.setItem("lumen_access_token_expires_at", String(Date.now() + data.expires_in * 1000 - 30000));
+      sessionStorage.removeItem("lumen_oidc_state");
+      sessionStorage.removeItem("lumen_oidc_verifier");
+      location.replace("./#home");
+    }
+
+    completeLogin().catch(error => {
+      status.textContent = `No fue posible iniciar sesión: ${error.message}`;
+    });
+  </script>
+</body>
+</html>

@@ -1,18 +1,18 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/auth/oidc_user_manager_provider.dart';
 import '../models/auth_state.dart';
 import '../models/sso_provider.dart';
 import '../repositories/auth_repository.dart';
-import '../repositories/mock_auth_repository.dart';
+import '../repositories/oidc_auth_repository.dart';
 
-/// Punto único donde se elige la implementación del repositorio.
-/// Con el backend: `return ApiAuthRepository(...)`.
 final authRepositoryProvider = Provider<AuthRepository>(
-  (ref) => MockAuthRepository(),
+  (ref) => OidcAuthRepository(ref.watch(oidcUserManagerProvider)),
 );
 
-final authControllerProvider =
-    NotifierProvider<AuthController, AuthState>(AuthController.new);
+final authControllerProvider = NotifierProvider<AuthController, AuthState>(
+  AuthController.new,
+);
 
 /// Estado de sesión. Los métodos que pueden fallar relanzan el `AppFailure`
 /// para que cada pantalla decida cómo mostrarlo.
@@ -30,6 +30,7 @@ class AuthController extends Notifier<AuthState> {
           : AuthState.authenticated(user);
     } catch (_) {
       state = const AuthState.unauthenticated();
+      rethrow;
     }
   }
 

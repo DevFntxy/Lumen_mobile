@@ -1,12 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_repository_providers.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../models/threat_entry.dart';
-import '../repositories/mock_threat_repository.dart';
 import '../repositories/threat_repository.dart';
 
 final threatRepositoryProvider = Provider<ThreatRepository>(
-  (ref) => MockThreatRepository(),
+  (ref) => ref.watch(apiThreatRepositoryProvider),
 );
 
 final threatsProvider = FutureProvider<List<ThreatEntry>>((ref) async {

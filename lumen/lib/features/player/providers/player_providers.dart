@@ -1,14 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_repository_providers.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../models/player_profile.dart';
 import '../models/player_progress.dart';
-import '../repositories/mock_player_repository.dart';
 import '../repositories/player_repository.dart';
 
 /// Punto único donde se elige la implementación del repositorio.
 final playerRepositoryProvider = Provider<PlayerRepository>(
-  (ref) => MockPlayerRepository(),
+  (ref) => ref.watch(apiPlayerRepositoryProvider),
 );
 
 /// Progreso del jugador con sesión; `null` si aún no tiene partida.
@@ -20,8 +20,8 @@ final playerProgressProvider = FutureProvider<PlayerProgress?>((ref) async {
 
 final playerProfileProvider =
     AsyncNotifierProvider<PlayerProfileController, PlayerProfile>(
-  PlayerProfileController.new,
-);
+      PlayerProfileController.new,
+    );
 
 class PlayerProfileController extends AsyncNotifier<PlayerProfile> {
   @override
