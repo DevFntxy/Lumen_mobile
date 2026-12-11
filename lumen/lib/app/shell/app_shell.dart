@@ -17,7 +17,7 @@ class AppShell extends StatelessWidget {
   /// Mismo orden que [AppRoutes.tabPaths].
   static const List<PixelNavItem> _tabs = [
     PixelNavItem(label: 'Inicio', icon: PixelIcons.home),
-    PixelNavItem(label: 'Misiones', icon: PixelIcons.quests),
+    PixelNavItem(label: 'Logros', icon: PixelIcons.achievements),
     PixelNavItem(label: 'Inventario', icon: PixelIcons.inventory),
     PixelNavItem(label: 'Códex', icon: PixelIcons.codex),
     PixelNavItem(label: 'Ránking', icon: PixelIcons.leaderboard),

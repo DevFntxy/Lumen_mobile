@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#D3343C">
-  <meta name="description" content="LUMEN: companion PWA de misiones, inventario y progreso.">
+  <meta name="theme-color" content="#0C0D0C">
+  <meta name="description" content="LUMEN: companion PWA de logros, inventario y progreso.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>LUMEN</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/Icon-192.png">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <div class="scanlines" aria-hidden="true"></div>
@@ -25,8 +25,11 @@
   <dialog id="detailDialog" class="detail-dialog">
     <h2 id="detailTitle"></h2>
     <p id="detailBody"></p>
+    <video id="cameraPreview" class="camera-preview" aria-label="Vista en vivo de la cámara" playsinline autoplay hidden></video>
     <form method="dialog"><button class="secondary-button" type="submit">CERRAR</button></form>
   </dialog>
-  <script src="app.js?v=4"></script>
+  <script src="config.js?v=3"></script>
+  <script src="offline-store.js?v=1"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>

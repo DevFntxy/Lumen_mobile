@@ -1,47 +1,47 @@
-"""OIDC-secured entrypoint and mobile game-state endpoints.
+"""Local-account API entrypoint and shared mobile/game state endpoints.
 
-The original main.py remains the owner of the existing REST API and schema.
-Run this module instead of main:app when Keycloak authentication is required.
+Run this module instead of main:app to authenticate users with local accounts.
 """
+import base64
 import copy
+import hashlib
+import hmac
+import json
+import logging
 import os
+import re
+import secrets
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
+from urllib.parse import urlsplit
 
 import jwt
 from fastapi import Body, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from jwt import PyJWKClient
-from jwt.exceptions import PyJWKClientConnectionError, PyJWTError
-from pydantic import BaseModel
-from starlette.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
 
 import main
 
 app = main.app
+LOGGER = logging.getLogger(__name__)
 
-OIDC_ISSUER = os.getenv(
-    "LUMEN_OIDC_ISSUER", "http://172.26.62.55:8080/realms/lumen"
-).rstrip("/")
-OIDC_CLIENT_ID = os.getenv("LUMEN_OIDC_CLIENT_ID", "lumen-mobile")
-OIDC_API_AUDIENCE = os.getenv("LUMEN_OIDC_AUDIENCE", "lumen-api")
-OIDC_JWKS_URI = os.getenv(
-    "LUMEN_OIDC_JWKS_URI",
-    f"{OIDC_ISSUER}/protocol/openid-connect/certs",
-)
+JWT_ISSUER = "lumen-api"
+JWT_AUDIENCE = "lumen-clients"
+JWT_SECRET = os.getenv("LUMEN_JWT_SECRET", "")
+ACCESS_TOKEN_SECONDS = 900
+REFRESH_TOKEN_DAYS = 30
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
         "LUMEN_CORS_ORIGINS",
         "http://localhost:5000,http://127.0.0.1:5000,"
-        "http://172.26.62.55:5000,http://172.26.62.36:5000",
+        "http://192.168.1.70:5000,http://172.26.62.36:5000",
     ).split(",")
     if origin.strip()
 ]
-
-jwks_client = PyJWKClient(OIDC_JWKS_URI, cache_jwk_set=True, timeout=5)
 
 DEFAULT_FEATURES: dict[str, dict[str, Any]] = {
     "profile": {"avatar_id": "m4"},
@@ -56,6 +56,10 @@ DEFAULT_FEATURES: dict[str, dict[str, Any]] = {
             {"id": "first-contact", "name": "Primer contacto", "description": "Identifica tu primera unidad.", "progress": 0, "target": 1, "reward": "100 XP", "completed_at": None, "reward_claimed": False},
             {"id": "first-mission", "name": "Primera misión", "description": "Completa tu primera misión.", "progress": 0, "target": 1, "reward": "100 XP", "completed_at": None, "reward_claimed": False},
             {"id": "survivor", "name": "Superviviente", "description": "Completa 5 misiones sin retirarte.", "progress": 0, "target": 5, "reward": "Insignia de superviviente", "completed_at": None, "reward_claimed": False},
+            {"id": "first-conversation", "name": "Primer encuentro", "description": "Habla con un personaje por primera vez.", "progress": 0, "target": 1, "reward": "50 XP", "completed_at": None, "reward_claimed": False},
+            {"id": "first-item", "name": "Primer objeto", "description": "Obtén tu primer objeto.", "progress": 0, "target": 1, "reward": "25 XP", "completed_at": None, "reward_claimed": False},
+            {"id": "first-chest", "name": "Cofre descubierto", "description": "Abre un cofre por primera vez.", "progress": 0, "target": 1, "reward": "50 XP", "completed_at": None, "reward_claimed": False},
+            {"id": "first-new-zone", "name": "Nueva frontera", "description": "Llega a una zona nueva por primera vez.", "progress": 0, "target": 1, "reward": "50 XP", "completed_at": None, "reward_claimed": False},
         ],
         "total": 24,
     },
@@ -143,6 +147,10 @@ REWARD_GRANTS = {
         "first-contact": {"exp": 100},
         "first-mission": {"exp": 100},
         "survivor": {"profile_frame": "survivor"},
+        "first-conversation": {"exp": 50},
+        "first-item": {"exp": 25},
+        "first-chest": {"exp": 50},
+        "first-new-zone": {"exp": 50},
     },
 }
 SKILL_DEFINITIONS = {
@@ -164,28 +172,106 @@ def db_connection() -> Iterator[main.DatabaseConnection]:
         conn.close()
 
 
+def _require_jwt_secret() -> str:
+    if len(JWT_SECRET) < 32:
+        raise HTTPException(
+            503,
+            "Configura LUMEN_JWT_SECRET con al menos 32 caracteres aleatorios.",
+        )
+    return JWT_SECRET
+
+
 def _validate_access_token(token: str) -> dict[str, Any]:
-    signing_key = jwks_client.get_signing_key_from_jwt(token)
     claims = jwt.decode(
         token,
-        signing_key.key,
-        algorithms=["RS256"],
-        issuer=OIDC_ISSUER,
-        options={"verify_aud": False},
+        _require_jwt_secret(),
+        algorithms=["HS256"],
+        issuer=JWT_ISSUER,
+        audience=JWT_AUDIENCE,
     )
     if not isinstance(claims.get("sub"), str) or not claims["sub"]:
-        raise jwt.InvalidTokenError("Missing subject")
-    if claims.get("azp") != OIDC_CLIENT_ID:
-        raise jwt.InvalidTokenError("Unexpected authorized party")
-    audience = claims.get("aud", [])
-    if isinstance(audience, str):
-        audience = [audience]
-    if OIDC_API_AUDIENCE in audience or claims.get("azp") == OIDC_CLIENT_ID:
-        return claims
-    raise jwt.InvalidAudienceError("Token is not intended for this API")
+        raise jwt.InvalidTokenError("Falta el identificador de cuenta")
+    return claims
 
 
-class KeycloakAccessTokenMiddleware:
+def _password_hash(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    derived = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=64,
+    )
+    salt_value = base64.urlsafe_b64encode(salt).decode("ascii")
+    hash_value = base64.urlsafe_b64encode(derived).decode("ascii")
+    return "scrypt$16384$8$1$" + salt_value + "$" + hash_value
+
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        algorithm, n, r, p, salt_value, expected_value = stored_hash.split("$")
+        if algorithm != "scrypt":
+            return False
+        salt = base64.urlsafe_b64decode(salt_value.encode("ascii"))
+        expected = base64.urlsafe_b64decode(expected_value.encode("ascii"))
+        actual = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=int(n),
+            r=int(r),
+            p=int(p),
+            dklen=len(expected),
+        )
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(actual, expected)
+
+
+def _issue_session(
+    conn: main.DatabaseConnection,
+    sub: str,
+    username: str,
+    email: str,
+) -> dict[str, Any]:
+    secret = _require_jwt_secret()
+    now_utc = datetime.now(timezone.utc)
+    expires_at = now_utc + timedelta(seconds=ACCESS_TOKEN_SECONDS)
+    access_token = jwt.encode(
+        {
+            "sub": sub,
+            "preferred_username": username,
+            "email": email,
+            "iss": JWT_ISSUER,
+            "aud": JWT_AUDIENCE,
+            "iat": now_utc,
+            "exp": expires_at,
+        },
+        secret,
+        algorithm="HS256",
+    )
+    refresh_token = secrets.token_urlsafe(48)
+    conn.execute(
+        """INSERT INTO auth_refresh_tokens
+           (token_hash, sub, expires_at, created_at) VALUES (?,?,?,?)""",
+        (
+            hashlib.sha256(refresh_token.encode("utf-8")).hexdigest(),
+            sub,
+            (now_utc + timedelta(days=REFRESH_TOKEN_DAYS)).isoformat(),
+            now_utc.isoformat(),
+        ),
+    )
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "Bearer",
+        "expires_in": ACCESS_TOKEN_SECONDS,
+        "user": {"sub": sub, "username": username, "email": email},
+    }
+
+
+class LocalAccessTokenMiddleware:
     def __init__(self, application):
         self.application = application
 
@@ -197,7 +283,15 @@ class KeycloakAccessTokenMiddleware:
         path = scope.get("path", "")
         if (
             scope.get("method") == "OPTIONS"
-            or path in {"/health", "/version", "/openapi.json"}
+            or path in {
+                "/health",
+                "/version",
+                "/openapi.json",
+                "/auth/login",
+                "/auth/register",
+                "/auth/refresh",
+                "/auth/logout",
+            }
             or path.startswith(("/docs", "/redoc"))
         ):
             await self.application(scope, receive, send)
@@ -209,22 +303,28 @@ class KeycloakAccessTokenMiddleware:
             "",
         )
         if not authorization.lower().startswith("bearer "):
-            response = JSONResponse({"detail": "Falta el token Bearer de Keycloak"}, status_code=401)
+            response = JSONResponse(
+                {"detail": "Falta el token de sesión LUMEN"},
+                status_code=401,
+            )
             await response(scope, receive, send)
             return
 
         token = authorization[7:].strip()
         try:
-            claims = await run_in_threadpool(_validate_access_token, token)
-        except PyJWKClientConnectionError:
+            claims = _validate_access_token(token)
+        except HTTPException as error:
             response = JSONResponse(
-                {"detail": "No se pudo consultar las claves públicas de Keycloak"},
-                status_code=503,
+                {"detail": error.detail},
+                status_code=error.status_code,
             )
             await response(scope, receive, send)
             return
-        except PyJWTError:
-            response = JSONResponse({"detail": "El token de Keycloak no es válido"}, status_code=401)
+        except jwt.InvalidTokenError:
+            response = JSONResponse(
+                {"detail": "El token de acceso no es válido o expiró"},
+                status_code=401,
+            )
             await response(scope, receive, send)
             return
 
@@ -243,8 +343,28 @@ class KeycloakAccessTokenMiddleware:
         forwarded_scope = dict(scope)
         forwarded_scope["headers"] = forwarded_headers
         forwarded_scope["state"] = dict(scope.get("state", {}))
-        forwarded_scope["state"]["oidc_claims"] = claims
+        forwarded_scope["state"]["auth_claims"] = claims
         await self.application(forwarded_scope, receive, send)
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=80)
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=32, max_length=256)
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class FeatureUpdate(BaseModel):
@@ -255,10 +375,18 @@ class InventoryUpdate(BaseModel):
     inventory: list[main.InventoryEntry]
 
 
+class PushSubscriptionRequest(BaseModel):
+    subscription: dict[str, Any]
+
+
+class PushSubscriptionDelete(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=4096)
+
+
 def current_sub(request: Request) -> str:
-    claims = getattr(request.state, "oidc_claims", None)
+    claims = getattr(request.state, "auth_claims", None)
     if not claims:
-        raise HTTPException(401, "Se requiere una sesión OIDC")
+        raise HTTPException(401, "Se requiere una sesión")
     return claims["sub"]
 
 
@@ -280,6 +408,34 @@ def ensure_account(conn: main.DatabaseConnection, sub: str, claims: dict[str, An
            VALUES (?,?) ON CONFLICT (sub) DO NOTHING""",
         (sub, main.now()),
     )
+    main.ensure_settings(conn, sub)
+    conn.commit()
+
+    conn.execute("BEGIN IMMEDIATE")
+    row = latest_save(conn, sub, lock=True)
+    data = main.read_json(row["data"])
+    mobile = data.setdefault("story_flags", {}).setdefault("lumen_mobile", {})
+    seeded = False
+    for feature, default in DEFAULT_FEATURES.items():
+        if feature not in mobile:
+            mobile[feature] = copy.deepcopy(default)
+            seeded = True
+    achievements = mobile.get("achievements")
+    if isinstance(achievements, dict) and isinstance(achievements.get("entries"), list):
+        stored_entries = achievements["entries"]
+        stored_ids = {
+            entry.get("id") for entry in stored_entries if isinstance(entry, dict)
+        }
+        for entry in DEFAULT_FEATURES["achievements"]["entries"]:
+            if entry["id"] not in stored_ids:
+                stored_entries.append(copy.deepcopy(entry))
+                seeded = True
+    if seeded:
+        conn.execute(
+            "UPDATE game_saves SET data=?, version=version+1, updated_at=? WHERE id=?",
+            (conn.json_param(data), main.now(), row["id"]),
+        )
+    conn.commit()
 
 
 def latest_save(
@@ -293,8 +449,10 @@ def latest_save(
             "SELECT sub FROM mobile_account_metadata WHERE sub=? FOR UPDATE",
             (sub,),
         ).fetchone()
+    lock_clause = " FOR UPDATE" if conn.is_postgres and lock else ""
     row = conn.execute(
-        "SELECT * FROM game_saves WHERE sub=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+        "SELECT * FROM game_saves WHERE sub=? ORDER BY updated_at DESC, id DESC LIMIT 1"
+        + lock_clause,
         (sub,),
     ).fetchone()
     if row is not None or not create:
@@ -305,7 +463,8 @@ def latest_save(
             (sub,),
         ).fetchone()
         row = conn.execute(
-            "SELECT * FROM game_saves WHERE sub=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+            "SELECT * FROM game_saves WHERE sub=? ORDER BY updated_at DESC, id DESC LIMIT 1"
+            + lock_clause,
             (sub,),
         ).fetchone()
         if row is not None:
@@ -375,6 +534,21 @@ def apply_reward(save_data: dict[str, Any], feature: str, entry_id: str) -> None
 def init_mobile_schema() -> None:
     with db_connection() as conn:
         conn.execute(
+            """CREATE TABLE IF NOT EXISTS local_credentials (
+                email TEXT PRIMARY KEY,
+                sub TEXT NOT NULL UNIQUE REFERENCES accounts(sub),
+                password_hash TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS auth_refresh_tokens (
+                token_hash TEXT PRIMARY KEY,
+                sub TEXT NOT NULL REFERENCES accounts(sub),
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
             """CREATE TABLE IF NOT EXISTS mobile_account_metadata (
                 sub TEXT PRIMARY KEY REFERENCES accounts(sub),
                 created_at TEXT NOT NULL
@@ -388,6 +562,15 @@ def init_mobile_schema() -> None:
                 capacity INTEGER,
                 stats {stats_type}
             )""".format(stats_type=stats_type)
+        )
+        subscription_type = "JSONB NOT NULL" if conn.is_postgres else "TEXT NOT NULL"
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS push_subscriptions (
+                endpoint TEXT PRIMARY KEY,
+                sub TEXT NOT NULL REFERENCES accounts(sub) ON DELETE CASCADE,
+                subscription {subscription_type},
+                updated_at TEXT NOT NULL
+            )""".format(subscription_type=subscription_type)
         )
         for item_id, name, description, stackable, item_type, capacity, stats in MOBILE_ITEMS:
             conn.execute(
@@ -404,26 +587,313 @@ def init_mobile_schema() -> None:
         conn.commit()
 
 
-@app.get("/me/oidc")
-def oidc_profile(request: Request):
-    claims = request.state.oidc_claims
-    sub = claims["sub"]
+def _normalized_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def _valid_email(email: str) -> bool:
+    return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email))
+
+
+@app.post("/auth/register", status_code=201)
+def register(body: RegisterRequest):
+    _require_jwt_secret()
+    email = _normalized_email(body.email)
+    username = body.username.strip() or email.split("@", 1)[0]
+    if not _valid_email(email):
+        raise HTTPException(422, "Escribe un correo electrónico válido")
+    if len(username) > 80:
+        raise HTTPException(422, "El nombre de usuario es demasiado largo")
+    password_hash = _password_hash(body.password)
+    sub = uuid.uuid4().hex
+
     with db_connection() as conn:
-        ensure_account(conn, sub, claims)
-        row = conn.execute("SELECT * FROM accounts WHERE sub=?", (sub,)).fetchone()
-        metadata = conn.execute(
-            "SELECT created_at FROM mobile_account_metadata WHERE sub=?", (sub,)
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT INTO accounts (sub, username, email, last_seen) VALUES (?,?,?,?)",
+            (sub, username, email, main.now()),
+        )
+        inserted = conn.execute(
+            """INSERT INTO local_credentials (email, sub, password_hash)
+               VALUES (?,?,?) ON CONFLICT(email) DO NOTHING RETURNING sub""",
+            (email, sub, password_hash),
         ).fetchone()
-        save = latest_save(conn, sub)
+        if inserted is None:
+            conn.rollback()
+            raise HTTPException(409, "Ya existe una cuenta con ese correo")
+        result = _issue_session(conn, sub, username, email)
+        conn.commit()
+        return result
+
+
+@app.post("/auth/login")
+def login(body: LoginRequest):
+    _require_jwt_secret()
+    email = _normalized_email(body.email)
+    with db_connection() as conn:
+        row = conn.execute(
+            """SELECT a.sub, a.username, a.email, c.password_hash
+               FROM local_credentials c JOIN accounts a ON a.sub=c.sub
+               WHERE c.email=?""",
+            (email,),
+        ).fetchone()
+        if row is None or not _verify_password(body.password, row["password_hash"]):
+            raise HTTPException(401, "Correo o contraseña incorrectos")
+        conn.execute(
+            "UPDATE accounts SET last_seen=? WHERE sub=?",
+            (main.now(), row["sub"]),
+        )
+        result = _issue_session(
+            conn,
+            row["sub"],
+            row["username"],
+            row["email"],
+        )
+        conn.commit()
+        return result
+
+
+@app.post("/auth/refresh")
+def refresh_session(body: RefreshRequest):
+    _require_jwt_secret()
+    token_hash = hashlib.sha256(body.refresh_token.encode("utf-8")).hexdigest()
+    with db_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        lock_clause = " FOR UPDATE" if conn.is_postgres else ""
+        row = conn.execute(
+            """SELECT t.sub, t.expires_at, a.username, a.email
+               FROM auth_refresh_tokens t JOIN accounts a ON a.sub=t.sub
+               WHERE t.token_hash=?""" + lock_clause,
+            (token_hash,),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            raise HTTPException(401, "La sesión de renovación no es válida")
+        if datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc):
+            conn.execute(
+                "DELETE FROM auth_refresh_tokens WHERE token_hash=?",
+                (token_hash,),
+            )
+            conn.commit()
+            raise HTTPException(401, "La sesión expiró; inicia sesión de nuevo")
+        conn.execute(
+            "DELETE FROM auth_refresh_tokens WHERE token_hash=?",
+            (token_hash,),
+        )
+        result = _issue_session(
+            conn,
+            row["sub"],
+            row["username"],
+            row["email"],
+        )
+        conn.commit()
+        return result
+
+
+@app.post("/auth/logout", status_code=204)
+def logout(body: RefreshRequest):
+    token_hash = hashlib.sha256(body.refresh_token.encode("utf-8")).hexdigest()
+    with db_connection() as conn:
+        conn.execute(
+            "DELETE FROM auth_refresh_tokens WHERE token_hash=?",
+            (token_hash,),
+        )
+        conn.commit()
+
+
+@app.get("/auth/me")
+def auth_me(request: Request):
+    claims = request.state.auth_claims
+    with db_connection() as conn:
+        ensure_account(conn, claims["sub"], claims)
+        row = conn.execute(
+            "SELECT * FROM accounts WHERE sub=?",
+            (claims["sub"],),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Cuenta no encontrada")
+        metadata = conn.execute(
+            "SELECT created_at FROM mobile_account_metadata WHERE sub=?",
+            (claims["sub"],),
+        ).fetchone()
+        save = latest_save(conn, claims["sub"])
         conn.commit()
         flags = main.read_json(save["data"]).get("story_flags", {}).get("lumen_mobile", {})
         return {
-            "sub": sub,
+            "sub": claims["sub"],
             "username": row["username"],
             "email": row["email"],
-            "avatar_id": flags.get("profile", {}).get("avatar_id", "m4"),
+            "avatar_id": flags["profile"]["avatar_id"],
             "created_at": metadata["created_at"],
         }
+
+
+def _require_vapid_config() -> tuple[str, str]:
+    private_key = os.getenv("LUMEN_VAPID_PRIVATE_KEY", "")
+    subject = os.getenv("LUMEN_VAPID_SUBJECT", "")
+    if not private_key or not subject:
+        raise HTTPException(503, "Las notificaciones Push aún no están configuradas.")
+    if not subject.startswith(("mailto:", "https://")):
+        raise HTTPException(503, "LUMEN_VAPID_SUBJECT debe ser mailto: o HTTPS.")
+    return private_key, subject
+
+
+def _is_supported_push_host(host: str) -> bool:
+    normalized = host.lower().rstrip(".")
+    return (
+        normalized == "fcm.googleapis.com"
+        or normalized == "web.push.apple.com"
+        or normalized == "updates.push.services.mozilla.com"
+        or normalized == "notify.windows.com"
+        or normalized.endswith(".notify.windows.com")
+    )
+
+
+@app.put("/me/push-subscriptions")
+def put_push_subscription(body: PushSubscriptionRequest, request: Request):
+    _require_vapid_config()
+    subscription = body.subscription
+    endpoint = subscription.get("endpoint")
+    keys = subscription.get("keys")
+    parsed_endpoint = urlsplit(endpoint) if isinstance(endpoint, str) else None
+    if (
+        not parsed_endpoint
+        or parsed_endpoint.scheme != "https"
+        or not parsed_endpoint.netloc
+        or not parsed_endpoint.hostname
+        or not _is_supported_push_host(parsed_endpoint.hostname)
+        or len(endpoint) > 4096
+        or not isinstance(keys, dict)
+        or not isinstance(keys.get("p256dh"), str)
+        or not keys["p256dh"]
+        or not isinstance(keys.get("auth"), str)
+        or not keys["auth"]
+    ):
+        raise HTTPException(422, "La suscripción Push no tiene un formato válido.")
+    sub = current_sub(request)
+    with db_connection() as conn:
+        ensure_account(conn, sub, request.state.auth_claims)
+        conn.execute(
+            """INSERT INTO push_subscriptions (endpoint, sub, subscription, updated_at)
+               VALUES (?,?,?,?)
+               ON CONFLICT(endpoint) DO UPDATE SET
+               sub=excluded.sub, subscription=excluded.subscription,
+               updated_at=excluded.updated_at""",
+            (endpoint, sub, conn.json_param(subscription), main.now()),
+        )
+        conn.commit()
+    return {"ok": True}
+
+
+@app.delete("/me/push-subscriptions")
+def delete_push_subscription(body: PushSubscriptionDelete, request: Request):
+    sub = current_sub(request)
+    with db_connection() as conn:
+        conn.execute(
+            "DELETE FROM push_subscriptions WHERE endpoint=? AND sub=?",
+            (body.endpoint, sub),
+        )
+        conn.commit()
+    return {"ok": True}
+
+
+def send_game_save_push(sub: str) -> None:
+    with db_connection() as conn:
+        preferences = conn.execute(
+            "SELECT data FROM settings WHERE sub=?", (sub,)
+        ).fetchone()
+        if preferences and not main.read_json(preferences["data"]).get(
+            "notifications_enabled", True
+        ):
+            return
+        rows = conn.execute(
+            "SELECT endpoint, subscription FROM push_subscriptions WHERE sub=?",
+            (sub,),
+        ).fetchall()
+    if not rows:
+        return
+    try:
+        private_key, subject = _require_vapid_config()
+        from pywebpush import WebPushException, webpush
+    except (HTTPException, ImportError) as error:
+        LOGGER.error("Push has subscriptions but cannot be sent: %s", error)
+        return
+
+    payload = json.dumps({
+        "title": "Partida sincronizada",
+        "body": "Tu progreso se actualizó. Abre LUMEN para revisar los cambios.",
+        "url": "./#home",
+        "tag": "lumen-game-update",
+    })
+    for row in rows:
+        try:
+            webpush(
+                subscription_info=main.read_json(row["subscription"]),
+                data=payload,
+                vapid_private_key=private_key,
+                vapid_claims={"sub": subject},
+                ttl=60,
+            )
+        except WebPushException as error:
+            status = getattr(error.response, "status_code", None)
+            LOGGER.warning("Push delivery failed (HTTP %s).", status)
+            if status in {404, 410}:
+                with db_connection() as conn:
+                    conn.execute(
+                        "DELETE FROM push_subscriptions WHERE endpoint=? AND sub=?",
+                        (row["endpoint"], sub),
+                    )
+                    conn.commit()
+        except (OSError, ValueError) as error:
+            LOGGER.error("Push delivery failed: %s", error)
+
+
+main.save_update_notifier = send_game_save_push
+
+
+@app.put("/auth/password")
+def change_password(body: PasswordChangeRequest, request: Request):
+    if len(body.new_password) < 8:
+        raise HTTPException(422, "La contraseña debe tener al menos 8 caracteres")
+    sub = current_sub(request)
+    with db_connection() as conn:
+        row = conn.execute(
+            "SELECT password_hash FROM local_credentials WHERE sub=?",
+            (sub,),
+        ).fetchone()
+        if row is None or not _verify_password(
+            body.current_password,
+            row["password_hash"],
+        ):
+            raise HTTPException(401, "La contraseña actual no es correcta")
+        conn.execute(
+            "UPDATE local_credentials SET password_hash=? WHERE sub=?",
+            (_password_hash(body.new_password), sub),
+        )
+        conn.commit()
+        return {"ok": True}
+
+
+def _apply_game_codex_unlocks(
+    save_data: dict[str, Any], codex: dict[str, Any]
+) -> dict[str, Any]:
+    result = copy.deepcopy(codex)
+    unlocked_ids = set(save_data.get("unlocked_codex_entries") or [])
+    for entry in result.get("entries", []):
+        if entry.get("id") in unlocked_ids:
+            entry["is_unlocked"] = True
+    return result
+
+
+def _apply_game_achievement_unlocks(
+    save_data: dict[str, Any], achievements: dict[str, Any]
+) -> dict[str, Any]:
+    result = copy.deepcopy(achievements)
+    unlocked_ids = set(save_data.get("unlocked_achievements") or [])
+    for entry in result.get("entries", []):
+        if entry.get("id") in unlocked_ids:
+            entry["progress"] = max(entry.get("progress", 0), entry.get("target", 1))
+    return result
 
 
 @app.get("/me/mobile/{feature}")
@@ -432,15 +902,15 @@ def get_mobile_feature(feature: str, request: Request):
         raise HTTPException(404, "Sección de juego desconocida")
     sub = current_sub(request)
     with db_connection() as conn:
-        ensure_account(conn, sub, request.state.oidc_claims)
+        ensure_account(conn, sub, request.state.auth_claims)
         row = latest_save(conn, sub)
         conn.commit()
         data = main.read_json(row["data"])
-        stored = (
-            data.get("story_flags", {})
-            .get("lumen_mobile", {})
-            .get(feature, DEFAULT_FEATURES[feature])
-        )
+        stored = data["story_flags"]["lumen_mobile"][feature]
+        if feature == "codex":
+            stored = _apply_game_codex_unlocks(data, stored)
+        elif feature == "achievements":
+            stored = _apply_game_achievement_unlocks(data, stored)
         return {"version": row["version"], "data": stored, "updated_at": row["updated_at"]}
 
 
@@ -450,7 +920,7 @@ def put_mobile_feature(feature: str, body: FeatureUpdate, request: Request):
         raise HTTPException(404, "Sección de juego desconocida")
     sub = current_sub(request)
     with db_connection() as conn:
-        ensure_account(conn, sub, request.state.oidc_claims)
+        ensure_account(conn, sub, request.state.auth_claims)
         row = save_feature(conn, sub, feature, body.data)
         return {"version": row["version"], "data": body.data, "updated_at": row["updated_at"]}
 
@@ -459,7 +929,7 @@ def put_mobile_feature(feature: str, body: FeatureUpdate, request: Request):
 def get_inventory(request: Request):
     sub = current_sub(request)
     with db_connection() as conn:
-        ensure_account(conn, sub, request.state.oidc_claims)
+        ensure_account(conn, sub, request.state.auth_claims)
         row = latest_save(conn, sub)
         conn.commit()
         entries = main.read_json(row["data"]).get("inventory", [])
@@ -493,7 +963,7 @@ def get_inventory(request: Request):
 def put_inventory(body: InventoryUpdate, request: Request):
     sub = current_sub(request)
     with db_connection() as conn:
-        ensure_account(conn, sub, request.state.oidc_claims)
+        ensure_account(conn, sub, request.state.auth_claims)
         conn.commit()
         known = {row["id"] for row in conn.execute("SELECT id FROM items")}
         unknown = [entry.item_id for entry in body.inventory if entry.item_id not in known]
@@ -517,13 +987,16 @@ def claim_feature_reward(feature: str, entry_id: str, request: Request):
         raise HTTPException(404, "Esta sección no tiene recompensas")
     sub = current_sub(request)
     with db_connection() as conn:
-        ensure_account(conn, sub, request.state.oidc_claims)
+        ensure_account(conn, sub, request.state.auth_claims)
         conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         row = latest_save(conn, sub, lock=True)
         save_data = main.read_json(row["data"])
         mobile = save_data.setdefault("story_flags", {}).setdefault("lumen_mobile", {})
-        section = mobile.get(feature, copy.deepcopy(DEFAULT_FEATURES[feature]))
+        section = mobile[feature]
+        if feature == "achievements":
+            section = _apply_game_achievement_unlocks(save_data, section)
+            mobile[feature] = section
         entries = section.get("entries", [])
         entry = next((item for item in entries if item["id"] == entry_id), None)
         if entry is None:
@@ -549,13 +1022,13 @@ def upgrade_skill(request: Request, skill_id: str = Body(embed=True)):
         raise HTTPException(404, "Habilidad desconocida")
     sub = current_sub(request)
     with db_connection() as conn:
-        ensure_account(conn, sub, request.state.oidc_claims)
+        ensure_account(conn, sub, request.state.auth_claims)
         conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         row = latest_save(conn, sub, lock=True)
         save_data = main.read_json(row["data"])
         mobile = save_data.setdefault("story_flags", {}).setdefault("lumen_mobile", {})
-        tree = mobile.get("skills", copy.deepcopy(DEFAULT_FEATURES["skills"]))
+        tree = mobile["skills"]
         levels = tree.setdefault("levels", {})
         definition = SKILL_DEFINITIONS[skill_id]
         level = levels.get(skill_id, 0)
@@ -581,13 +1054,13 @@ def upgrade_skill(request: Request, skill_id: str = Body(embed=True)):
 def respec_skills(request: Request):
     sub = current_sub(request)
     with db_connection() as conn:
-        ensure_account(conn, sub, request.state.oidc_claims)
+        ensure_account(conn, sub, request.state.auth_claims)
         conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         row = latest_save(conn, sub, lock=True)
         save_data = main.read_json(row["data"])
         mobile = save_data.setdefault("story_flags", {}).setdefault("lumen_mobile", {})
-        tree = mobile.get("skills", copy.deepcopy(DEFAULT_FEATURES["skills"]))
+        tree = mobile["skills"]
         points = tree.get("points", 0)
         for skill_id, level in tree.get("levels", {}).items():
             definition = SKILL_DEFINITIONS.get(skill_id)
@@ -607,21 +1080,41 @@ def respec_skills(request: Request):
 def get_player_progress(request: Request):
     sub = current_sub(request)
     with db_connection() as conn:
-        ensure_account(conn, sub, request.state.oidc_claims)
+        ensure_account(conn, sub, request.state.auth_claims)
         row = latest_save(conn, sub)
         conn.commit()
         data = main.read_json(row["data"])
         flags = data.get("story_flags", {}).get("lumen_mobile", {})
-        quests = flags.get("quests", DEFAULT_FEATURES["quests"])["entries"]
-        codex = flags.get("codex", DEFAULT_FEATURES["codex"])["entries"]
-        achievements = flags.get("achievements", DEFAULT_FEATURES["achievements"])["entries"]
+        quests = flags["quests"]["entries"]
+        codex = _apply_game_codex_unlocks(data, flags["codex"])["entries"]
+        achievement_data = _apply_game_achievement_unlocks(data, flags["achievements"])
+        achievements = achievement_data["entries"]
+        zones_total = 5
+        zones = set(data.get("unlocked_zones") or [])
+        zone_progress = min(1.0, len(zones) / zones_total)
+        try:
+            act_progress = float(flags.get("act_progress", zone_progress))
+        except (TypeError, ValueError):
+            act_progress = zone_progress
+        try:
+            overall_completion = float(
+                flags.get("overall_completion", zone_progress)
+            )
+        except (TypeError, ValueError):
+            overall_completion = zone_progress
         return {
             "act_name": data.get("chapter", "acto1_inicio"),
-            "act_progress": flags.get("act_progress", 0.0),
-            "overall_completion": flags.get("overall_completion", 0.0),
+            "act_progress": max(0.0, min(1.0, act_progress)),
+            "overall_completion": max(0.0, min(1.0, overall_completion)),
             "last_session": row["updated_at"],
-            "zones_unlocked": len(data.get("unlocked_zones", [])),
-            "zones_total": 8,
+            "current_scene": data.get("scene", ""),
+            "checkpoint_id": data.get("checkpoint_id", ""),
+            "level": data.get("level", 1),
+            "exp": data.get("exp", 0),
+            "playtime_seconds": data.get("playtime_seconds", 0),
+            "zones_unlocked": len(zones),
+            "unlocked_zones": sorted(zones),
+            "zones_total": zones_total,
             "active_quests": sum(
                 q.get("progress", 0) < q.get("target", 0) for q in quests
             ),
@@ -630,7 +1123,12 @@ def get_player_progress(request: Request):
             "achievements_unlocked": sum(
                 item.get("progress", 0) >= item.get("target", 0) for item in achievements
             ),
-            "achievements_total": len(achievements),
+            "unlocked_achievements": sorted(
+                item["id"]
+                for item in achievements
+                if item.get("progress", 0) >= item.get("target", 0)
+            ),
+            "achievements_total": achievement_data.get("total", len(achievements)),
         }
 
 
@@ -640,7 +1138,7 @@ def get_leaderboard(scope: str, request: Request):
         raise HTTPException(422, "scope debe ser global, friends o weekly")
     sub = current_sub(request)
     with db_connection() as conn:
-        ensure_account(conn, sub, request.state.oidc_claims)
+        ensure_account(conn, sub, request.state.auth_claims)
         conn.commit()
         rows = conn.execute(
             """SELECT a.sub, COALESCE(a.username, a.sub) AS username,
@@ -685,7 +1183,7 @@ def get_leaderboard(scope: str, request: Request):
         }
 
 
-app.add_middleware(KeycloakAccessTokenMiddleware)
+app.add_middleware(LocalAccessTokenMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,

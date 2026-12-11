@@ -115,6 +115,35 @@ class _ProgressContent extends StatelessWidget {
                   value:
                       '${progress.achievementsUnlocked} / ${progress.achievementsTotal}',
                 ),
+                _ProgressMetric(
+                  width: itemWidth,
+                  label: 'Nivel actual',
+                  value: '${progress.level}',
+                ),
+                _ProgressMetric(
+                  width: itemWidth,
+                  label: 'Experiencia',
+                  value: '${progress.experience}',
+                ),
+                _ProgressMetric(
+                  width: itemWidth,
+                  label: 'Tiempo jugado',
+                  value: formatPlaytime(progress.playtimeSeconds),
+                ),
+                _ProgressMetric(
+                  width: itemWidth,
+                  label: 'Escena actual',
+                  value: progress.currentScene.isEmpty
+                      ? 'Sin escena'
+                      : progress.currentScene,
+                ),
+                _ProgressMetric(
+                  width: itemWidth,
+                  label: 'Checkpoint',
+                  value: progress.checkpointId.isEmpty
+                      ? 'Sin checkpoint'
+                      : progress.checkpointId,
+                ),
               ],
             );
           },

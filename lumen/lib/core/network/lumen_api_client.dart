@@ -32,6 +32,54 @@ class LumenApiClient {
   Future<ApiVersion> getVersion() async =>
       ApiVersion.fromJson(await _request('GET', ['version']));
 
+  Future<JsonMap> login({required String email, required String password}) =>
+      _request(
+        'POST',
+        ['auth', 'login'],
+        body: {'email': email, 'password': password},
+      );
+
+  Future<JsonMap> register({
+    required String username,
+    required String email,
+    required String password,
+  }) => _request(
+    'POST',
+    ['auth', 'register'],
+    body: {'username': username, 'email': email, 'password': password},
+  );
+
+  Future<JsonMap> refreshSession({required String refreshToken}) => _request(
+    'POST',
+    ['auth', 'refresh'],
+    body: {'refresh_token': refreshToken},
+  );
+
+  Future<void> logout({required String refreshToken}) async {
+    await _request(
+      'POST',
+      ['auth', 'logout'],
+      body: {'refresh_token': refreshToken},
+      allowEmptyResponse: true,
+    );
+  }
+
+  Future<ApiAccount> getAuthMe({required String token}) async =>
+      ApiAccount.fromJson(await _request('GET', ['auth', 'me'], token: token));
+
+  Future<void> changePassword({
+    required String token,
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await _request(
+      'PUT',
+      ['auth', 'password'],
+      token: token,
+      body: {'current_password': currentPassword, 'new_password': newPassword},
+    );
+  }
+
   Future<ApiAccount> getMe({required String token}) async =>
       ApiAccount.fromJson(await _request('GET', ['me'], token: token));
 
@@ -91,8 +139,8 @@ class LumenApiClient {
     body: {'values': values},
   );
 
-  Future<JsonMap> getOidcProfile({required String token}) =>
-      _request('GET', ['me', 'oidc'], token: token);
+  Future<JsonMap> getAccountProfile({required String token}) =>
+      _request('GET', ['auth', 'me'], token: token);
 
   Future<JsonMap> getMobileFeature({
     required String token,

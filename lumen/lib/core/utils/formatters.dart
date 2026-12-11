@@ -8,5 +8,13 @@ String formatDate(DateTime date) =>
 String formatDateTime(DateTime date) =>
     '${formatDate(date)} ${_two(date.hour)}:${_two(date.minute)}';
 
+/// 1 h 5 min
+String formatPlaytime(int seconds) {
+  final duration = Duration(seconds: seconds);
+  final hours = duration.inHours;
+  final minutes = duration.inMinutes.remainder(60);
+  return hours > 0 ? '$hours h $minutes min' : '$minutes min';
+}
+
 /// 0.38 → 38%
 String formatPercent(double fraction) => '${(fraction * 100).round()}%';

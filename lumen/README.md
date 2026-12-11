@@ -15,3 +15,10 @@ A few resources to get you started if this is your first Flutter project:
 For help getting started with Flutter development, view the
 [online documentation](https://docs.flutter.dev/), which offers tutorials,
 samples, guidance on mobile development, and a full API reference.
+
+## API synchronization
+
+When signed in, Flutter checks the shared game save every five seconds while
+the app is in the foreground and immediately when it returns to the foreground.
+When the server save changes, inventory and other game-backed data are refreshed.
+Configure the API host with `--dart-define=LUMEN_API_BASE_URL=http://<host>:8000`.

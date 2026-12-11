@@ -1,9 +1,7 @@
 import '../models/auth_user.dart';
 import '../models/sso_provider.dart';
 
-/// Contrato de acceso a cuentas. Hoy lo implementa [MockAuthRepository];
-/// con el backend se agrega una implementación HTTP y se cambia el provider
-/// en auth_providers.dart, sin tocar pantallas.
+/// Contrato de acceso a cuentas locales gestionadas por la API LUMEN.
 ///
 /// Los errores esperables se lanzan como `AppFailure`.
 abstract interface class AuthRepository {

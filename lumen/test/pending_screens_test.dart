@@ -124,6 +124,14 @@ void main() {
           target: 10,
           reward: 'Marco',
         ),
+        const AchievementEntry(
+          id: 'complete-without-date',
+          name: 'Logro sincronizado',
+          description: 'Logro completado desde la API.',
+          progress: 1,
+          target: 1,
+          reward: 'Emblema',
+        ),
       ],
     );
     await tester.pumpWidget(
@@ -138,6 +146,9 @@ void main() {
 
     expect(find.text('Primera misión'), findsOneWidget);
     expect(find.text('Agente secreto'), findsOneWidget);
+    expect(find.text('Logro sincronizado'), findsOneWidget);
+    expect(find.text('Completado'), findsOneWidget);
+    expect(find.text('Mapa de zonas'), findsOneWidget);
     await tester.tap(find.text('Primera misión'));
     await tester.pumpAndSettle();
     expect(find.text('RECLAMAR RECOMPENSA'), findsOneWidget);

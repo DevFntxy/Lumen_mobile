@@ -14,11 +14,9 @@ import '../../../core/widgets/pixel_panel.dart';
 import '../../../core/widgets/pixel_text_field.dart';
 import '../../../core/widgets/screen_scaffold.dart';
 import '../../../core/widgets/status_console.dart';
-import '../models/sso_provider.dart';
 import '../providers/auth_providers.dart';
-import '../widgets/sso_buttons.dart';
 
-/// SCR-02. El inicio de sesión se realiza en el navegador seguro de Keycloak.
+/// SCR-02. Inicia sesión con una cuenta LUMEN local.
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key, this.initialMessage});
 
@@ -31,10 +29,11 @@ class LoginScreen extends ConsumerStatefulWidget {
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
 
   bool _busy = false;
   bool _statusIsError = false;
-  String _status = 'Continúa de forma segura con Keycloak.';
+  String _status = 'Inicia sesión con tu cuenta LUMEN.';
 
   @override
   void initState() {
@@ -45,6 +44,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   void dispose() {
     _emailController.dispose();
+    _passwordController.dispose();
     super.dispose();
   }
 
@@ -65,32 +65,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     await _run(
       () => ref
           .read(authControllerProvider.notifier)
-          .login(email: _emailController.text, password: ''),
-    );
-  }
-
-  Future<void> _loginWith(SsoProvider provider) {
-    return _run(
-      () =>
-          ref.read(authControllerProvider.notifier).loginWithProvider(provider),
+          .login(
+            email: _emailController.text,
+            password: _passwordController.text,
+          ),
     );
   }
 
   Future<void> _run(Future<void> Function() action) async {
     setState(() {
       _busy = true;
-      _status = 'Conectando con Keycloak...';
+      _status = 'Conectando con la API LUMEN...';
       _statusIsError = false;
     });
     try {
       await action();
-    } on AccountLockedFailure {
-      if (mounted) context.go(AppRoutes.lock);
-    } on InvalidCredentialsFailure catch (e) {
-      _setStatus(
-        '${e.message} Intentos restantes: ${e.attemptsLeft}.',
-        error: true,
-      );
     } on AppFailure catch (e) {
       _setStatus(e.message, error: true);
     } catch (_) {
@@ -118,7 +107,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           ),
           const SizedBox(height: 28),
           PixelPanel(
-            title: 'Iniciar sesión con Keycloak',
+            title: 'Iniciar sesión',
             child: Form(
               key: _formKey,
               child: Column(
@@ -129,13 +118,22 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     controller: _emailController,
                     enabled: !_busy,
                     keyboardType: TextInputType.emailAddress,
-                    textInputAction: TextInputAction.done,
+                    textInputAction: TextInputAction.next,
                     validator: Validators.email,
+                  ),
+                  const SizedBox(height: 16),
+                  PixelTextField(
+                    label: 'Contraseña',
+                    controller: _passwordController,
+                    enabled: !_busy,
+                    obscure: true,
+                    textInputAction: TextInputAction.done,
+                    validator: Validators.password,
                     onFieldSubmitted: (_) => _submit(),
                   ),
                   const SizedBox(height: 20),
                   PixelButton(
-                    label: 'Continuar con Keycloak',
+                    label: 'Iniciar sesión',
                     isLoading: _busy,
                     onPressed: _busy ? null : _submit,
                   ),
@@ -162,8 +160,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 24),
-          SsoButtons(onSelected: _busy ? null : _loginWith),
           const SizedBox(height: 24),
           StatusConsole(message: _status, isError: _statusIsError),
         ],

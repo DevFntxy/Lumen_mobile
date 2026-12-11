@@ -1,143 +1,170 @@
 # LUMEN API
 
-## PostgreSQL local
+FastAPI backend for local LUMEN accounts, game saves, companion data and
+PostgreSQL persistence. Unity, Flutter and the PWA use the same API and account;
+Keycloak is not required.
 
-El API persiste las cuentas, partidas, ajustes e inventario en PostgreSQL.
-`extended_api:app` es el entrypoint que valida los tokens OIDC de Keycloak.
-`main:app` conserva el endpoint de desarrollo con Bearer de texto plano. El
-driver `pg8000` es Python puro y no necesita cargar la DLL de libpq.
+## Run PostgreSQL and API with Docker Compose
 
-Requiere Docker Compose y Python. En PowerShell, desde `lumen-api-test`:
+Copy `.env.example` to `.env`. Set a URL-safe PostgreSQL password and a random
+`LUMEN_JWT_SECRET` of at least 32 characters. Generate values with:
 
 ```powershell
-$env:POSTGRES_DB = "lumen"
-$env:POSTGRES_USER = "postgres"
-$env:POSTGRES_PORT = "5433"
-$env:POSTGRES_PASSWORD = Read-Host "Contraseña PostgreSQL local (guárdala para reutilizarla)"
-docker compose up -d --wait postgres
-$env:DATABASE_URL = "postgresql://{0}:{1}@127.0.0.1:{2}/{3}" -f $env:POSTGRES_USER, $env:POSTGRES_PASSWORD, $env:POSTGRES_PORT, $env:POSTGRES_DB
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Set `LUMEN_CORS_ORIGINS` to the exact browser origins you use, then run:
+
+```powershell
+docker compose up --build -d --wait
+```
+
+The API is available at `http://localhost:8000`; PostgreSQL is exposed on port
+5433 for local tools. Compose persists database files in the
+`lumen-postgres-data` volume. Do not commit `.env` or use development secrets
+for a public deployment. Public deployments require HTTPS, a secure secret
+manager and an exact `LUMEN_CORS_ORIGINS` allowlist. The Docker image respects
+Render's `PORT` environment variable and checks `/health`.
+
+Uvicorn writes each HTTP request and its status code to the API log. To follow
+requests while the stack is running in detached mode, use:
+
+```powershell
+docker compose logs -f api
+```
+
+Alternatively, run `docker compose up --build` without `-d` to see live logs
+directly in the terminal.
+
+To serve the PWA locally, run `python -m http.server 5000 --bind 0.0.0.0` from
+`lumen_pwa` and add its origin to `LUMEN_CORS_ORIGINS`. Update
+`lumen_pwa/config.js` to the API address reachable by the browser.
+
+## Run the API from Python
+
+If running Uvicorn directly, start PostgreSQL with `docker compose up -d
+--wait postgres`, activate a virtual environment, install requirements, and
+set `DATABASE_URL`, `LUMEN_JWT_SECRET` and `LUMEN_CORS_ORIGINS` in the same
+PowerShell session:
+
+```powershell
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-uvicorn extended_api:app --reload --host 0.0.0.0 --port 8000
+$env:DATABASE_URL = "postgresql://postgres:<password>@127.0.0.1:5433/lumen"
+$env:LUMEN_JWT_SECRET = "<random value of at least 32 characters>"
+$env:LUMEN_CORS_ORIGINS = "http://localhost:5000,http://127.0.0.1:5000"
+uvicorn extended_api:app --reload --host 0.0.0.0 --port 8000 --access-log
 ```
 
-La base conserva sus datos en el volumen `lumen-postgres-data`. Configura
-`POSTGRES_PASSWORD` y `DATABASE_URL` en cada terminal donde inicies el API,
-reutilizando la misma contraseña y usando solo caracteres URL-safe. No se
-incluyen credenciales en el repositorio. La base SQLite `lumen.db`, si existe,
-no se modifica ni se importa automáticamente.
+`extended_api:app` creates the required account/session tables at startup.
+`main:app` is a legacy development entrypoint with unauthenticated test
+behavior; do not expose it or use it for the game clients.
 
-Las pruebas unitarias usan una base SQLite temporal explícita y no requieren
-PostgreSQL:
+Unit tests use a temporary SQLite database and do not require PostgreSQL:
 
 ```powershell
 python -m unittest -v test_extended_api.py
 ```
 
-El archivo `items.json` se genera en Unity. Colócalo junto a `main.py` para
-sincronizar el catálogo de objetos con la base de datos.
-
-### Datos demo
-
-La API crea la cuenta automáticamente al recibir un access token válido. Para
-cargar una partida de muestra para esa identidad, usa el claim `sub` del token:
+For local PWA testing, create loginable demo accounts and game saves in the
+configured database:
 
 ```powershell
-python seed_demo.py --sub "<sub-de-keycloak>" --username Diego
+docker compose exec -T api python seed_demo.py --create-login-accounts 2
 ```
 
-El seeder agrega perfil y progreso de muestra solo si esa identidad no tiene
-partida; no crea usuarios en Keycloak ni reemplaza partidas existentes. Un
-`401 Unauthorized` indica que el token falta o no es válido y debe corregirse
-antes de consultar `/me`.
+The command uses reserved `example.test` email addresses, random passwords,
+and demo-only game progress. It refuses to overwrite an existing demo email
+and prints each password once; keep the output private. Use only with a
+development database.
 
-## Contrato REST para clientes
+## Authentication and persistence
 
-La app móvil y la PWA deben iniciar `extended_api:app`. Este entrypoint valida
-los access tokens de Keycloak y agrega las rutas para las pantallas del juego.
-Ambos entrypoints comparten la persistencia PostgreSQL; `main:app` conserva el
-modo DEV original y no debe usarse con los tokens OIDC de la app.
+- `POST /auth/register` creates a local account and returns access/refresh
+  tokens.
+- `POST /auth/login` verifies email and password.
+- `POST /auth/refresh` rotates a single-use refresh token.
+- `POST /auth/logout` revokes the submitted refresh token.
+- `GET /auth/me` returns the authenticated account.
+- `PUT /auth/password` changes the password for the authenticated account.
 
-| Método | Ruta | Auth | Uso |
-| --- | --- | --- | --- |
-| GET | `/health` | No | Estado del servicio |
-| GET | `/version` | No | Versiones del API y cliente mínimo |
-| GET | `/me` | Bearer | Cuenta asociada al usuario |
-| GET | `/items` | Bearer | Catálogo de objetos |
-| GET, POST | `/me/saves` | Bearer | Listar partidas / crear una partida |
-| GET, PUT, DELETE | `/me/saves/{id}` | Bearer | Leer, actualizar o borrar una partida |
-| GET, PUT | `/me/settings` | Bearer | Leer o guardar preferencias |
-| GET | `/me/oidc` | Bearer | Perfil asociado al sujeto de Keycloak |
-| GET, PUT | `/me/mobile/{feature}` | Bearer | Leer/guardar datos de perfil, logros, codex, amenazas, memorias, misiones y habilidades |
-| GET, PUT | `/me/inventory` | Bearer | Leer/guardar inventario del jugador |
-| POST | `/me/mobile/{feature}/{entry_id}/claim` | Bearer | Reclamar recompensa de misión o logro |
-| POST | `/me/mobile/skills/upgrade` | Bearer | Mejorar habilidad |
-| POST | `/me/mobile/skills/respec` | Bearer | Reiniciar habilidades |
-| GET | `/me/progress` | Bearer | Resumen del progreso |
-| GET | `/leaderboard?scope=global\|friends\|weekly` | Bearer | Clasificación del jugador |
+Passwords are hashed with scrypt; refresh tokens are stored as hashes.
+Access tokens are signed using `LUMEN_JWT_SECRET` and expire after 15 minutes.
+Refresh tokens rotate and expire after 30 days. Password recovery by email is
+not enabled until an SMTP delivery service is configured.
 
-Las rutas protegidas requieren `Authorization: Bearer <access_token>`. El API
-valida firma, issuer y el cliente autorizado (`azp`) con las claves públicas de
-Keycloak. Se recomienda agregar también el mapper de audiencia `lumen-api` al
-cliente; el valor puede cambiarse con `LUMEN_OIDC_AUDIENCE`. Al guardar una
-partida, el cliente manda `{ "version": <version_leida>, "data": <estado> }`.
-El servidor incrementa la versión y devuelve `409 Conflict` si otra sesión
-guardó primero. El inventario solo acepta `item_id` existentes en `/items`.
+The API scopes accounts, game saves, companion data and settings by the local
+account's UUID. Initial companion data and preferences are stored in PostgreSQL
+when the account is first accessed; subsequent reads in Flutter, the PWA and
+Unity use the persisted API data. The game's save data is the source for scene,
+checkpoint, level, experience, unlocked zones and playtime in `/me/progress`;
+the response includes the IDs of unlocked zones for client-side notifications.
+The PWA polls the save timestamp every five seconds while visible and downloads
+inventory and achievements when a new save is detected.
 
-### Keycloak
+Push subscriptions are stored per account in PostgreSQL. With
+`LUMEN_VAPID_PRIVATE_KEY` and `LUMEN_VAPID_SUBJECT` configured, the API sends a
+generic notification after a game save is updated. Stale subscriptions (HTTP
+410/404) are removed. Subscriptions are accepted only from the known FCM,
+Mozilla, Apple and Windows Push endpoint hosts. Push delivery is disabled until
+the base64-encoded DER private key and matching public key in the PWA are
+configured. Generate the pair with `python generate_vapid_keys.py`; copy the
+private key value to the API's `LUMEN_VAPID_PRIVATE_KEY` environment variable.
+Keep the private key only in the API's secret manager.
 
-Usa el issuer `http://172.26.62.55:8080/realms/lumen` en la red local,
-cliente público
-`lumen-mobile`, Authorization Code + PKCE (S256), y registra el redirect nativo
-`com.example.lumen:/oauth2redirect`. No configures un client secret en Flutter.
-El proyecto Unity de escritorio usa OAuth 2.0 Device Authorization Grant;
-habilita **OAuth 2.0 Device Authorization Grant** en el cliente `lumen-mobile`
-de Keycloak. El juego abre la verificación en el navegador y muestra el código
-que se debe aprobar con la misma cuenta.
-Para registro habilita **User registration** en el realm; para recuperación,
-habilita **Forgot password** y configura SMTP. Los botones Google, Apple y GitHub
-requieren Identity Providers con alias `google`, `apple` y `github`.
+## REST routes
 
-El HTTP local sirve solo para pruebas. En una instalación de desarrollo en un
-dispositivo físico conectado por USB, crea los túneles antes de abrir la app:
+Protected routes require `Authorization: Bearer <access_token>`.
+
+| Method | Route | Use |
+| --- | --- | --- |
+| GET | `/health` | API status |
+| GET | `/version` | API/client versions |
+| POST | `/auth/register` | Create account |
+| POST | `/auth/login` | Sign in |
+| POST | `/auth/refresh` | Rotate refresh token |
+| POST | `/auth/logout` | Revoke refresh token |
+| GET | `/auth/me` | Current account |
+| PUT | `/auth/password` | Change password |
+| GET | `/me` | Account associated with the player |
+| GET | `/items` | Item catalog |
+| GET, POST | `/me/saves` | List/create game saves |
+| GET, PUT, DELETE | `/me/saves/{id}` | Read/update/delete a save |
+| GET, PUT | `/me/settings` | Read/update preferences |
+| GET, PUT | `/me/mobile/{feature}` | Read/update companion feature data |
+| PUT, DELETE | `/me/push-subscriptions` | Register/remove browser Push subscription |
+| GET | `/me/progress` | Game progress summary |
+| GET | `/leaderboard?scope=global\|friends\|weekly` | Leaderboard |
+
+Save updates include `{ "version": <version_read>, "data": <game_state> }`.
+The server increments the version and returns `409 Conflict` if another session
+saved first. The game sends `unlocked_achievements` in its save; the API reflects
+those IDs in `/me/mobile/achievements` and `/me/progress`. Inventory updates only
+accept item IDs present in `/items`.
+Unity generates `items.json`; include it beside `main.py` when the catalog is
+needed in the API container.
+
+## Configure clients
+
+Set every client to the same API host:
+
+- PWA: `lumen_pwa/config.js` → `apiBaseUrl`.
+- Flutter: `--dart-define=LUMEN_API_BASE_URL=http://<PC-IP>:8000`.
+- Unity: `Assets/Scripts/Services/ApiConfig.asset` → API URL.
+
+Create accounts in Flutter or the PWA; Unity currently supports signing into
+an existing account. Unity stores its refresh token in `PlayerPrefs` for this
+development setup, so replace that with platform secure storage before
+distributing a production build.
+
+For Flutter on a physical Android device attached over USB, either use the
+computer's LAN IP or create a reverse tunnel:
 
 ```powershell
 adb reverse tcp:8000 tcp:8000
-adb reverse tcp:8080 tcp:8080
 ```
 
-Inicia el servidor desde `lumen-api-test` después de configurar `DATABASE_URL`.
-La cuenta y la eliminación administrativa de usuarios no se exponen en la API
-móvil; borrar un usuario de Keycloak requiere un servicio de administración
-del lado servidor.
-
-### Flutter
-
-La app tiene un cliente compartido en `lumen/lib/core/network`. Sobrescribe la
-URL sin cambiar el código:
-
-```powershell
-flutter run `
-  --dart-define=LUMEN_API_BASE_URL=http://172.26.62.55:8000 `
-  --dart-define=LUMEN_OIDC_ISSUER=http://172.26.62.55:8080/realms/lumen `
-  --dart-define=LUMEN_OIDC_CLIENT_ID=lumen-mobile `
-  --dart-define=LUMEN_OIDC_REDIRECT_URI=com.example.lumen:/oauth2redirect
-```
-
-El build debug permite HTTP en la red local; configura las mismas URLs de LAN
-en el juego, la PWA y la app mobile. Los builds de release deben usar HTTPS.
-
-El cliente Riverpod está disponible como `lumenApiClientProvider`. Sus métodos
-protegidos reciben un token explícito, por ejemplo:
-
-```dart
-final api = ref.read(lumenApiClientProvider);
-final saves = await api.listSaves(token: accessToken);
-final current = await api.getSave(token: accessToken, saveId: saves.first.id);
-```
-
-Una PWA también consume este contrato HTTP. Debe registrar su URL
-`redirect.html` en Keycloak y configurar `LUMEN_OIDC_WEB_REDIRECT_URI` y
-`LUMEN_CORS_ORIGINS` con el origen real de despliegue. Los builds de producción
-requieren HTTPS.
+The local HTTP setup is for development only. Use HTTPS and a managed
+`LUMEN_JWT_SECRET` for deployments. See `lumen_pwa/README.md` for the Netlify
+and Render deployment checklist and VAPID key handling.

@@ -1,13 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/auth/oidc_user_manager_provider.dart';
+import '../../../core/network/api_repository_providers.dart';
 import '../models/auth_state.dart';
 import '../models/sso_provider.dart';
 import '../repositories/auth_repository.dart';
-import '../repositories/oidc_auth_repository.dart';
 
 final authRepositoryProvider = Provider<AuthRepository>(
-  (ref) => OidcAuthRepository(ref.watch(oidcUserManagerProvider)),
+  (ref) => ref.watch(apiAuthRepositoryProvider),
 );
 
 final authControllerProvider = NotifierProvider<AuthController, AuthState>(
@@ -58,8 +57,11 @@ class AuthController extends Notifier<AuthState> {
   }
 
   Future<void> logout() async {
-    await _repository.logout();
-    state = const AuthState.unauthenticated();
+    try {
+      await _repository.logout();
+    } finally {
+      state = const AuthState.unauthenticated();
+    }
   }
 
   Future<void> deleteAccount() async {

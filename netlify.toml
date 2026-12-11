@@ -1,0 +1,26 @@
+[build]
+base = "lumen_pwa"
+command = "node scripts/build.mjs"
+publish = "dist"
+
+[build.environment]
+NODE_VERSION = "20"
+
+[[headers]]
+for = "/"
+[headers.values]
+Cache-Control = "no-cache"
+X-Content-Type-Options = "nosniff"
+Referrer-Policy = "strict-origin-when-cross-origin"
+Permissions-Policy = "camera=(self), geolocation=(self), notifications=(self)"
+
+[[headers]]
+for = "/sw.js"
+[headers.values]
+Cache-Control = "no-cache"
+Service-Worker-Allowed = "/"
+
+[[redirects]]
+from = "/*"
+to = "/index.html"
+status = 200

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/widgets/scanline_overlay.dart';
 import 'config/app_config.dart';
+import 'api_refresh_coordinator.dart';
 import '../features/settings/providers/settings_providers.dart';
 import 'router/app_router.dart';
 import 'theme/app_theme.dart';
@@ -21,10 +22,11 @@ class LumenApp extends ConsumerWidget {
       debugShowCheckedModeBanner: false,
       theme: AppTheme.dark,
       routerConfig: router,
-      // El efecto CRT se aplica una sola vez, encima de todas las pantallas.
-      builder: (context, child) => ScanlineOverlay(
-        enabled: crtEnabled,
-        child: child ?? const SizedBox.shrink(),
+      builder: (context, child) => ApiRefreshCoordinator(
+        child: ScanlineOverlay(
+          enabled: crtEnabled,
+          child: child ?? const SizedBox.shrink(),
+        ),
       ),
     );
   }

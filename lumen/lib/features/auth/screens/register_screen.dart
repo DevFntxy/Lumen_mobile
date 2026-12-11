@@ -14,9 +14,7 @@ import '../../../core/widgets/pixel_panel.dart';
 import '../../../core/widgets/pixel_text_field.dart';
 import '../../../core/widgets/screen_scaffold.dart';
 import '../../../core/widgets/status_console.dart';
-import '../models/sso_provider.dart';
 import '../providers/auth_providers.dart';
-import '../widgets/sso_buttons.dart';
 
 class RegisterScreen extends ConsumerStatefulWidget {
   const RegisterScreen({super.key});
@@ -27,37 +25,43 @@ class RegisterScreen extends ConsumerStatefulWidget {
 
 class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   final _formKey = GlobalKey<FormState>();
+  final _usernameController = TextEditingController();
   final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
 
   bool _busy = false;
   bool _statusIsError = false;
-  String _status =
-      'La cuenta se crea en Keycloak; activa “User registration” en el realm.';
+  String _status = 'Crea una cuenta para jugar y sincronizar tu progreso.';
 
   @override
   void dispose() {
+    _usernameController.dispose();
     _emailController.dispose();
+    _passwordController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
   }
 
-  Future<void> _register() => _run(
-    () => ref
-        .read(authControllerProvider.notifier)
-        .register(
-          username: '',
-          email: _emailController.text.trim(),
-          password: '',
-        ),
-  );
-
-  Future<void> _registerWith(SsoProvider provider) => _run(
-    () => ref.read(authControllerProvider.notifier).loginWithProvider(provider),
-  );
+  Future<void> _register() {
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      return Future<void>.value();
+    }
+    return _run(
+      () => ref
+          .read(authControllerProvider.notifier)
+          .register(
+            username: _usernameController.text.trim(),
+            email: _emailController.text.trim(),
+            password: _passwordController.text,
+          ),
+    );
+  }
 
   Future<void> _run(Future<void> Function() action) async {
     setState(() {
       _busy = true;
-      _status = 'Abriendo el registro seguro de Keycloak...';
+      _status = 'Creando tu cuenta LUMEN...';
       _statusIsError = false;
     });
     try {
@@ -65,10 +69,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     } on AppFailure catch (failure) {
       _showStatus(failure.message, error: true);
     } catch (_) {
-      _showStatus(
-        'No se pudo completar el registro con Keycloak.',
-        error: true,
-      );
+      _showStatus('No se pudo crear la cuenta.', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -104,27 +105,55 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Continúa en Keycloak y selecciona “Registrarse”. '
-                  'Ahí crearás tu contraseña; la app nunca la recibe.',
+                  'La cuenta se comparte entre el juego, la PWA y la app mobile.',
                   style: AppTextStyles.body.copyWith(
                     color: AppColors.textSecondary,
                   ),
                 ),
                 const SizedBox(height: 16),
                 PixelTextField(
-                  label: 'Correo electrónico (opcional)',
+                  label: 'Nombre de operador',
+                  controller: _usernameController,
+                  enabled: !_busy,
+                  textInputAction: TextInputAction.next,
+                  validator: (value) => value == null || value.trim().length < 2
+                      ? 'Escribe al menos 2 caracteres.'
+                      : null,
+                ),
+                const SizedBox(height: 16),
+                PixelTextField(
+                  label: 'Correo electrónico',
                   controller: _emailController,
                   enabled: !_busy,
                   keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  validator: Validators.email,
+                ),
+                const SizedBox(height: 16),
+                PixelTextField(
+                  label: 'Contraseña',
+                  controller: _passwordController,
+                  enabled: !_busy,
+                  obscure: true,
+                  textInputAction: TextInputAction.next,
+                  validator: Validators.password,
+                ),
+                const SizedBox(height: 16),
+                PixelTextField(
+                  label: 'Confirmar contraseña',
+                  controller: _confirmPasswordController,
+                  enabled: !_busy,
+                  obscure: true,
                   textInputAction: TextInputAction.done,
-                  validator: (value) => value == null || value.trim().isEmpty
-                      ? null
-                      : Validators.email(value),
+                  validator: (value) => Validators.confirmPassword(
+                    value,
+                    _passwordController.text,
+                  ),
                   onFieldSubmitted: (_) => _register(),
                 ),
                 const SizedBox(height: 16),
                 PixelButton(
-                  label: 'Continuar con Keycloak',
+                  label: 'Crear cuenta',
                   isLoading: _busy,
                   onPressed: _busy ? null : _register,
                 ),
@@ -138,11 +167,6 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
               ],
             ),
           ),
-        ),
-        const SizedBox(height: 24),
-        SsoButtons(
-          label: 'O regístrate con',
-          onSelected: _busy ? null : _registerWith,
         ),
         const SizedBox(height: 24),
         StatusConsole(message: _status, isError: _statusIsError),

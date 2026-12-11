@@ -172,8 +172,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             child: Column(
               children: [
                 PixelTile(
-                  title: 'Cuentas vinculadas',
-                  subtitle: 'Gestionar proveedores conectados',
+                  title: 'Perfil de cuenta',
+                  subtitle: 'Gestionar tu cuenta LUMEN',
                   onTap: () => context.push(AppRoutes.profile),
                   trailing: const Icon(
                     Icons.chevron_right,
@@ -183,7 +183,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                 const SizedBox(height: 10),
                 PixelTile(
                   title: 'Restablecer contraseña',
-                  subtitle: 'La administra Keycloak',
+                  subtitle: 'Recuperación por correo aún no configurada',
                   onTap: busy ? null : _openPasswordRecovery,
                   trailing: const Icon(
                     Icons.chevron_right,

@@ -27,6 +27,17 @@ abstract final class PixelIcons {
     '.######.',
   ];
 
+  static const List<String> achievements = [
+    '...##...',
+    '...##...',
+    '##.##.##',
+    '.######.',
+    '..####..',
+    '...##...',
+    '..#..#..',
+    '.##..##.',
+  ];
+
   static const List<String> inventory = [
     '..####..',
     '.#....#.',

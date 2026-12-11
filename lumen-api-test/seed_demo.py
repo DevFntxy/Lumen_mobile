@@ -1,7 +1,9 @@
-"""Seed demo game data for an existing Keycloak subject."""
+"""Seed demo game data for an existing LUMEN account subject."""
 
 import argparse
 import copy
+import secrets
+import uuid
 
 import extended_api
 import main
@@ -11,13 +13,22 @@ def seed_demo_account(
     sub: str,
     username: str = "Diego",
     email: str | None = None,
+    password: str | None = None,
 ) -> dict[str, bool]:
     sub = sub.strip()
     username = username.strip()
     if not sub:
-        raise ValueError("El sub de Keycloak no puede estar vacío.")
+        raise ValueError("El sub de LUMEN no puede estar vacío.")
     if not username:
         raise ValueError("El nombre de usuario no puede estar vacío.")
+    if password is not None:
+        if email is None:
+            raise ValueError("El email es obligatorio para crear credenciales.")
+        if not 8 <= len(password) <= 128:
+            raise ValueError("La contraseña debe tener entre 8 y 128 caracteres.")
+        email = email.strip().lower()
+        if not extended_api._valid_email(email):
+            raise ValueError("Escribe un correo electrónico válido.")
 
     main.init_db()
     extended_api.init_mobile_schema()
@@ -39,6 +50,17 @@ def seed_demo_account(
                VALUES (?,?) ON CONFLICT(sub) DO NOTHING""",
             (sub, timestamp),
         )
+        if password is not None:
+            existing_credentials = conn.execute(
+                "SELECT sub FROM local_credentials WHERE email=?", (email,)
+            ).fetchone()
+            if existing_credentials and existing_credentials["sub"] != sub:
+                raise ValueError("Ya existe una cuenta con ese correo.")
+            conn.execute(
+                """INSERT INTO local_credentials (email, sub, password_hash)
+                   VALUES (?,?,?) ON CONFLICT(email) DO NOTHING""",
+                (email, sub, extended_api._password_hash(password)),
+            )
 
         has_save = conn.execute(
             "SELECT id FROM game_saves WHERE sub=? LIMIT 1", (sub,)
@@ -96,18 +118,77 @@ def seed_demo_account(
         conn.close()
 
 
+def seed_loginable_demo_accounts(count: int = 2) -> list[dict[str, str]]:
+    if not 1 <= count <= 5:
+        raise ValueError("El número de cuentas demo debe estar entre 1 y 5.")
+
+    accounts = [
+        {
+            "sub": uuid.uuid4().hex,
+            "username": f"LUMEN Demo {index}",
+            "email": f"lumen-demo-{index}@example.test",
+            "password": secrets.token_urlsafe(18),
+        }
+        for index in range(1, count + 1)
+    ]
+
+    main.init_db()
+    extended_api.init_mobile_schema()
+    conn = main.db()
+    try:
+        for account in accounts:
+            existing = conn.execute(
+                "SELECT sub FROM accounts WHERE email=?",
+                (account["email"],),
+            ).fetchone()
+            if existing is not None:
+                raise ValueError(
+                    f"Ya existe una cuenta demo para {account['email']}; "
+                    "no se modificó."
+                )
+    finally:
+        conn.close()
+
+    for account in accounts:
+        seed_demo_account(
+            sub=account["sub"],
+            username=account["username"],
+            email=account["email"],
+            password=account["password"],
+        )
+    return accounts
+
+
 def main_cli() -> None:
     parser = argparse.ArgumentParser(
-        description="Crea datos demo para un usuario existente de Keycloak."
+        description="Crea datos demo para cuentas LUMEN."
     )
-    parser.add_argument(
+    account_group = parser.add_mutually_exclusive_group()
+    account_group.add_argument(
         "--sub",
-        required=True,
-        help="Claim sub del usuario en el access token válido de Keycloak.",
+        help="Claim sub de la cuenta en el access token LUMEN válido.",
+    )
+    account_group.add_argument(
+        "--create-login-accounts",
+        type=int,
+        metavar="COUNT",
+        help="Crea entre 1 y 5 cuentas demo autenticables y sus partidas.",
     )
     parser.add_argument("--username", default="Diego")
     parser.add_argument("--email")
     args = parser.parse_args()
+
+    if args.create_login_accounts is not None:
+        accounts = seed_loginable_demo_accounts(args.create_login_accounts)
+        print("Credenciales demo (guárdalas; no se vuelven a mostrar):")
+        for account in accounts:
+            print(
+                f"{account['username']}: "
+                f"email={account['email']} password={account['password']}"
+            )
+        return
+    if not args.sub:
+        parser.error("indica --sub o --create-login-accounts COUNT")
 
     result = seed_demo_account(args.sub, args.username, args.email)
     print(

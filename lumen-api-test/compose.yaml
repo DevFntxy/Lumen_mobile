@@ -15,5 +15,22 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-lumen}
+      LUMEN_JWT_SECRET: ${LUMEN_JWT_SECRET:?Define LUMEN_JWT_SECRET in .env}
+      LUMEN_CORS_ORIGINS: ${LUMEN_CORS_ORIGINS:-http://localhost:5000,http://127.0.0.1:5000,http://192.168.1.70:5000}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   lumen-postgres-data:

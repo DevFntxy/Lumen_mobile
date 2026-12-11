@@ -126,6 +126,11 @@ final routerProvider = Provider<GoRouter>((ref) {
                 _page(state, const MissionsScreen()),
           ),
           GoRoute(
+            path: AppRoutes.achievements,
+            pageBuilder: (context, state) =>
+                _page(state, const AchievementsScreen()),
+          ),
+          GoRoute(
             path: AppRoutes.inventory,
             pageBuilder: (context, state) =>
                 _page(state, const InventoryScreen()),
@@ -159,11 +164,6 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.bestiary,
         pageBuilder: (context, state) =>
             _page(state, const ThreatCodexScreen()),
-      ),
-      GoRoute(
-        path: AppRoutes.achievements,
-        pageBuilder: (context, state) =>
-            _page(state, const AchievementsScreen()),
       ),
       GoRoute(
         path: AppRoutes.memories,

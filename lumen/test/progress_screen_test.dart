@@ -21,6 +21,11 @@ void main() {
     codexTotal: 12,
     achievementsUnlocked: 7,
     achievementsTotal: 24,
+    currentScene: 'Exterior_Fabrica',
+    checkpointId: 'Puerta_Norte',
+    level: 4,
+    experience: 35,
+    playtimeSeconds: 3900,
   );
 
   testWidgets('muestra las métricas y destinos del progreso', (tester) async {
@@ -39,6 +44,9 @@ void main() {
     expect(find.text('2 / 5'), findsOneWidget);
     expect(find.text('5 / 12'), findsOneWidget);
     expect(find.text('7 / 24'), findsOneWidget);
+    expect(find.text('Exterior_Fabrica'), findsOneWidget);
+    expect(find.text('Puerta_Norte'), findsOneWidget);
+    expect(find.text('1 h 5 min'), findsOneWidget);
     expect(find.text('Mapa de zonas'), findsOneWidget);
     expect(find.text('Tabla de clasificación'), findsOneWidget);
     expect(find.text('Logros'), findsOneWidget);

@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Arquitectura completa de LUMEN",
+    "output": "lumen-system-architecture.html",
+    "quality_profile": "showcase",
+    "viewBox": [1340, 650],
+    "repository": {
+      "url": "https://github.com/DevFntxy/Lumen_mobile",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "52701a0f2e52ed452d2bcb53020b602c274effff"
+    }
+  },
+  "components": [
+    {
+      "id": "unity",
+      "type": "frontend",
+      "label": "Juego Unity",
+      "sublabel": "local-first • sync con cuenta",
+      "tag": "cliente",
+      "sources": [
+        {
+          "path": "lumen-api-test/README.md",
+          "label": "clientes compartidos"
+        }
+      ],
+      "pos": [80, 100],
+      "size": [190, 90]
+    },
+    {
+      "id": "flutter",
+      "type": "frontend",
+      "label": "App Flutter",
+      "sublabel": "móvil • cuenta y companion",
+      "tag": "cliente",
+      "sources": [
+        {
+          "path": "lumen/lib/core/network/lumen_api_client.dart",
+          "label": "API client"
+        },
+        {
+          "path": "lumen/lib/app/config/app_config.dart",
+          "label": "base URL"
+        }
+      ],
+      "pos": [80, 270],
+      "size": [190, 90]
+    },
+    {
+      "id": "pwa",
+      "type": "frontend",
+      "label": "PWA LUMEN",
+      "sublabel": "HTML/JS • navegador :5000",
+      "tag": "service worker",
+      "sources": [
+        {
+          "path": "lumen_pwa/app.js",
+          "label": "UI y API"
+        },
+        {
+          "path": "lumen_pwa/README.md",
+          "label": "base URL"
+        }
+      ],
+      "pos": [80, 440],
+      "size": [190, 90]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "LUMEN API",
+      "sublabel": "FastAPI • :8000",
+      "tag": "JWT local • scrypt",
+      "sources": [
+        {
+          "path": "lumen-api-test/extended_api.py",
+          "label": "auth y companion"
+        },
+        {
+          "path": "lumen-api-test/main.py",
+          "label": "partidas"
+        },
+        {
+          "path": "lumen-api-test/compose.yaml",
+          "label": "contenedor"
+        }
+      ],
+      "pos": [590, 270],
+      "size": [220, 110]
+    },
+    {
+      "id": "postgres",
+      "type": "database",
+      "label": "PostgreSQL 16",
+      "sublabel": "volumen persistente • :5433",
+      "tag": "JSONB",
+      "sources": [
+        {
+          "path": "lumen-api-test/compose.yaml",
+          "label": "volumen"
+        },
+        {
+          "path": "lumen-api-test/main.py",
+          "label": "esquema"
+        }
+      ],
+      "pos": [1010, 270],
+      "size": [220, 110]
+    },
+    {
+      "id": "seeder",
+      "type": "backend",
+      "label": "Seeder demo",
+      "sublabel": "opcional • cuentas @example.test",
+      "tag": "solo desarrollo",
+      "sources": [
+        {
+          "path": "lumen-api-test/seed_demo.py",
+          "label": "semilla"
+        }
+      ],
+      "pos": [1010, 470],
+      "size": [220, 90]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Docker Compose local",
+      "wraps": ["api", "postgres"],
+      "pad": 48
+    }
+  ],
+  "connections": [
+    {
+      "id": "unity-api",
+      "from": "unity",
+      "to": "api",
+      "label": "REST • cargar / guardar partida",
+      "variant": "emphasis"
+    },
+    {
+      "id": "flutter-api",
+      "from": "flutter",
+      "to": "api",
+      "label": "REST • Bearer JWT",
+      "labelDx": -80
+    },
+    {
+      "id": "pwa-api",
+      "from": "pwa",
+      "to": "api",
+      "label": "REST • Bearer JWT"
+    },
+    {
+      "id": "api-postgres",
+      "from": "api",
+      "to": "postgres",
+      "label": "SQL • lectura y escritura",
+      "variant": "emphasis"
+    },
+    {
+      "id": "seeder-postgres",
+      "from": "seeder",
+      "to": "postgres",
+      "label": "cuentas y partidas demo",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Guardado del juego",
+      "items": [
+        "Unity guarda local primero; escenas, pausa y autoguardado suben si hay cuenta y red.",
+        "Recoger objetos solo guarda local; se suben en el próximo SaveAsync."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Lectura y origen de datos",
+      "items": [
+        "PWA refresca /me/progress cada 30 s; Flutter lo consulta al cargar/reintentar Progreso.",
+        "El seeder crea datos de prueba; el progreso real procede de game_saves."
+      ]
+    }
+  ]
+}

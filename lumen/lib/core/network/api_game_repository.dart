@@ -1,4 +1,3 @@
-import 'package:oidc/oidc.dart';
 import 'package:http/http.dart' as http;
 
 import '../../features/achievements/models/achievement_collection.dart';
@@ -22,7 +21,7 @@ import '../../features/settings/models/app_settings.dart';
 import '../../features/settings/repositories/settings_repository.dart';
 import '../../features/skills/models/skill_tree.dart';
 import '../../features/skills/repositories/skills_repository.dart';
-import '../auth/oidc_user_manager_provider.dart';
+import '../auth/api_session_store.dart';
 import '../errors/app_failure.dart';
 import 'lumen_api_client.dart';
 import 'lumen_api_models.dart';
@@ -37,19 +36,14 @@ class ApiGameRepository
         PlayerRepository,
         SettingsRepository,
         SkillsRepository {
-  ApiGameRepository(this._api, this._oidc);
+  ApiGameRepository(this._api, this._sessionStore);
 
   final LumenApiClient _api;
-  final OidcUserManager _oidc;
+  final ApiSessionStore _sessionStore;
 
-  Future<String> get _token async {
-    try {
-      await initializeOidcManager(_oidc);
-      return requireOidcAccessToken(_oidc);
-    } on OidcException catch (error) {
-      throw UnknownFailure('No se pudo validar la sesión de Keycloak: $error');
-    }
-  }
+  Future<String> get _token async =>
+      await _sessionStore.accessToken(_api) ??
+      (throw const UnknownFailure('Inicia sesión para consultar tus datos.'));
 
   Future<JsonMap> _feature(String feature) async => _apiRequest(
     (token) => _api.getMobileFeature(token: token, feature: feature),
@@ -266,13 +260,18 @@ class ApiGameRepository
       codexTotal: _int(json['codex_total']),
       achievementsUnlocked: _int(json['achievements_unlocked']),
       achievementsTotal: _int(json['achievements_total']),
+      currentScene: json['current_scene'] as String? ?? '',
+      checkpointId: json['checkpoint_id'] as String? ?? '',
+      level: _int(json['level'], 1),
+      experience: _int(json['exp']),
+      playtimeSeconds: _int(json['playtime_seconds']),
     );
   }
 
   @override
   Future<PlayerProfile> fetchProfile({required String userId}) async =>
       _playerProfile(
-        await _apiRequest((token) => _api.getOidcProfile(token: token)),
+        await _apiRequest((token) => _api.getAccountProfile(token: token)),
       );
 
   @override
@@ -290,7 +289,7 @@ class ApiGameRepository
         feature: 'profile',
         data: {...profile, 'avatar_id': avatarId},
       );
-      return _playerProfile(await _api.getOidcProfile(token: token));
+      return _playerProfile(await _api.getAccountProfile(token: token));
     });
   }
 
@@ -308,7 +307,10 @@ class ApiGameRepository
     final values = Map<String, dynamic>.from(response['values'] as Map);
     final defaults = AppSettings.defaults();
     return AppSettings(
-      languageCode: values['language_code'] as String? ?? defaults.languageCode,
+      languageCode:
+          values['language'] as String? ??
+          values['language_code'] as String? ??
+          defaults.languageCode,
       notificationsEnabled:
           values['notifications_enabled'] as bool? ??
           defaults.notificationsEnabled,
@@ -324,6 +326,7 @@ class ApiGameRepository
       (token) => _api.updateSettings(
         token: token,
         values: {
+          'language': settings.languageCode,
           'language_code': settings.languageCode,
           'notifications_enabled': settings.notificationsEnabled,
           'crt_enabled': settings.crtEnabled,

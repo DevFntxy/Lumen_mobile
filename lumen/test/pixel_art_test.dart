@@ -20,6 +20,7 @@ void main() {
     for (final entry in {
       'home': PixelIcons.home,
       'quests': PixelIcons.quests,
+      'achievements': PixelIcons.achievements,
       'inventory': PixelIcons.inventory,
       'codex': PixelIcons.codex,
       'leaderboard': PixelIcons.leaderboard,

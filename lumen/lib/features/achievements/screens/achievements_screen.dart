@@ -10,6 +10,7 @@ import '../../../core/utils/async_form_mixin.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/async_value_view.dart';
 import '../../../core/widgets/pixel_header.dart';
+import '../../../core/widgets/pixel_nav_card.dart';
 import '../../../core/widgets/pixel_panel.dart';
 import '../../../core/widgets/pixel_progress_bar.dart';
 import '../../../core/widgets/pixel_tile.dart';
@@ -61,10 +62,7 @@ class _AchievementsScreenState extends ConsumerState<AchievementsScreen>
                     final claimed = await runGuarded(
                       () => ref
                           .read(achievementRepositoryProvider)
-                          .claimReward(
-                            userId: userId,
-                            achievementId: entry.id,
-                          ),
+                          .claimReward(userId: userId, achievementId: entry.id),
                       progress: 'Reclamando recompensa...',
                     );
                     if (claimed) ref.invalidate(achievementsProvider);
@@ -79,8 +77,9 @@ class _AchievementsScreenState extends ConsumerState<AchievementsScreen>
   }
 
   Widget _content(AchievementCollection collection) {
-    final completed =
-        collection.entries.where((entry) => entry.isComplete).length;
+    final completed = collection.entries
+        .where((entry) => entry.isComplete)
+        .length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -117,7 +116,9 @@ class _AchievementsScreenState extends ConsumerState<AchievementsScreen>
             PixelTile(
               title: entry.name,
               subtitle: entry.isComplete
-                  ? 'Completado · ${formatDate(entry.completedAt!)}'
+                  ? entry.completedAt == null
+                        ? 'Completado'
+                        : 'Completado · ${formatDate(entry.completedAt!)}'
                   : '${entry.progress} / ${entry.target}',
               leading: Icon(
                 entry.isComplete ? Icons.military_tech : Icons.lock_outline,
@@ -151,9 +152,13 @@ class _AchievementsScreenState extends ConsumerState<AchievementsScreen>
         Text(
           '$completed logros completados en esta lista',
           textAlign: TextAlign.center,
-          style: AppTextStyles.caption.copyWith(
-            color: AppColors.textSecondary,
-          ),
+          style: AppTextStyles.caption.copyWith(color: AppColors.textSecondary),
+        ),
+        const SizedBox(height: 12),
+        PixelNavCard(
+          title: 'Mapa de zonas',
+          subtitle: 'Explora los sectores y revisa tu avance',
+          onTap: () => context.push(AppRoutes.zoneMap),
         ),
       ],
     );

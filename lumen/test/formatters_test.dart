@@ -13,6 +13,11 @@ void main() {
     expect(formatDateTime(DateTime(2026, 10, 30, 8, 7)), '30/10/2026 08:07');
   });
 
+  test('formatPlaytime muestra horas y minutos de juego', () {
+    expect(formatPlaytime(65), '1 min');
+    expect(formatPlaytime(3900), '1 h 5 min');
+  });
+
   test('formatPercent redondea', () {
     expect(formatPercent(0.38), '38%');
     expect(formatPercent(0.655), '66%');

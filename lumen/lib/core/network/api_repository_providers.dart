@@ -10,14 +10,27 @@ import '../../features/missions/repositories/quest_repository.dart';
 import '../../features/player/repositories/player_repository.dart';
 import '../../features/settings/repositories/settings_repository.dart';
 import '../../features/skills/repositories/skills_repository.dart';
-import '../auth/oidc_user_manager_provider.dart';
+import '../../features/auth/repositories/api_auth_repository.dart';
+import '../../features/auth/repositories/auth_repository.dart';
+import '../auth/api_session_store.dart';
 import 'api_game_repository.dart';
 import 'lumen_api_provider.dart';
+
+final apiSessionStoreProvider = Provider<ApiSessionStore>(
+  (ref) => ApiSessionStore(),
+);
+
+final apiAuthRepositoryProvider = Provider<AuthRepository>(
+  (ref) => ApiAuthRepository(
+    ref.watch(lumenApiClientProvider),
+    ref.watch(apiSessionStoreProvider),
+  ),
+);
 
 final apiGameRepositoryProvider = Provider<ApiGameRepository>((ref) {
   return ApiGameRepository(
     ref.watch(lumenApiClientProvider),
-    ref.watch(oidcUserManagerProvider),
+    ref.watch(apiSessionStoreProvider),
   );
 });
 

@@ -1,24 +1,31 @@
-"""LUMEN API (FastAPI + PostgreSQL).
+"""LUMEN data layer and development-only FastAPI entrypoint.
 
-`main:app` conserva la autenticación DEV con Bearer de texto plano.
-`extended_api:app` valida tokens JWT de Keycloak para la app.
+Use `extended_api:app` for the local-account API used by game clients.
 """
 import json
 import os
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 from urllib.parse import unquote, urlsplit
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 ITEMS_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "items.json")
 API_VERSION = "0.1.0"
 MIN_CLIENT_VERSION = "0.1.0"
+DEFAULT_SETTINGS = {
+    "language": "es",
+    "language_code": "es",
+    "notifications_enabled": True,
+    "crt_enabled": True,
+    "sound_volume": 0.7,
+}
 
 app = FastAPI(title="LUMEN API", version=API_VERSION)
+save_update_notifier: Callable[[str], None] | None = None
 
 
 # ---------- DB ----------
@@ -41,6 +48,13 @@ class DatabaseCursor:
 
     def fetchall(self) -> list[dict[str, Any]]:
         return [self._row_dict(row) for row in self._cursor.fetchall()]
+
+    def __iter__(self):
+        while True:
+            row = self._cursor.fetchone()
+            if row is None:
+                return
+            yield self._row_dict(row)
 
 
 class DatabaseConnection:
@@ -82,6 +96,9 @@ class DatabaseConnection:
     def commit(self) -> None:
         self._connection.commit()
 
+    def rollback(self) -> None:
+        self._connection.rollback()
+
     def close(self) -> None:
         self._connection.close()
 
@@ -121,6 +138,13 @@ def read_json(value: Any) -> Any:
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def ensure_settings(conn: DatabaseConnection, sub: str) -> None:
+    conn.execute(
+        "INSERT INTO settings (sub, data) VALUES (?,?) ON CONFLICT(sub) DO NOTHING",
+        (sub, conn.json_param(DEFAULT_SETTINGS)),
+    )
 
 
 @app.on_event("startup")
@@ -204,6 +228,7 @@ def get_sub(authorization: str = Header(default="")) -> str:
            ON CONFLICT(sub) DO UPDATE SET last_seen=excluded.last_seen""",
         (sub, sub, now()),
     )
+    ensure_settings(conn, sub)
     conn.commit()
     conn.close()
     return sub
@@ -231,6 +256,8 @@ class SaveData(BaseModel):
     chapter: str
     story_flags: dict[str, Any] = {}
     unlocked_zones: list[str] = []
+    unlocked_codex_entries: list[str] = Field(default_factory=list)
+    unlocked_achievements: list[str] = Field(default_factory=list)
     picked_items: list[str] = []
     minigames: list[MinigameState] = []
     inventory: list[InventoryEntry] = []
@@ -351,7 +378,12 @@ def get_save(save_id: int, sub: str = Depends(get_sub)):
 
 
 @app.put("/me/saves/{save_id}")
-def update_save(save_id: int, body: SaveUpdate, sub: str = Depends(get_sub)):
+def update_save(
+    save_id: int,
+    body: SaveUpdate,
+    background_tasks: BackgroundTasks,
+    sub: str = Depends(get_sub),
+):
     conn = db()
     row = get_save_row(conn, save_id, sub)
     if body.version != row["version"]:
@@ -371,6 +403,8 @@ def update_save(save_id: int, body: SaveUpdate, sub: str = Depends(get_sub)):
     conn.commit()
     row = conn.execute("SELECT * FROM game_saves WHERE id=?", (save_id,)).fetchone()
     conn.close()
+    if save_update_notifier is not None:
+        background_tasks.add_task(save_update_notifier, sub)
     return save_out(row)
 
 
@@ -387,19 +421,30 @@ def delete_save(save_id: int, sub: str = Depends(get_sub)):
 @app.get("/me/settings")
 def get_settings(sub: str = Depends(get_sub)):
     conn = db()
+    ensure_settings(conn, sub)
     row = conn.execute("SELECT data FROM settings WHERE sub=?", (sub,)).fetchone()
+    conn.commit()
     conn.close()
-    return {"values": read_json(row["data"]) if row else {}}
+    return {"values": read_json(row["data"])}
 
 
 @app.put("/me/settings")
 def put_settings(body: Settings, sub: str = Depends(get_sub)):
     conn = db()
+    ensure_settings(conn, sub)
+    row = conn.execute("SELECT data FROM settings WHERE sub=?", (sub,)).fetchone()
+    values = read_json(row["data"])
+    updates = dict(body.values)
+    language = updates.get("language", updates.get("language_code"))
+    values.update(updates)
+    if language is not None:
+        values["language"] = language
+        values["language_code"] = language
     conn.execute(
         """INSERT INTO settings (sub, data) VALUES (?,?)
            ON CONFLICT(sub) DO UPDATE SET data=excluded.data""",
-        (sub, conn.json_param(body.values)),
+        (sub, conn.json_param(values)),
     )
     conn.commit()
     conn.close()
-    return body
+    return {"values": values}

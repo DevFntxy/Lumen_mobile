@@ -1,11 +1,10 @@
 const $ = (selector, root = document) => root.querySelector(selector);
-const API_BASE_URL = "http://172.26.62.55:8000";
-const OIDC_ISSUER = "http://172.26.62.55:8080/realms/lumen";
-const OIDC_CLIENT_ID = "lumen-mobile";
+const API_BASE_URL = window.LUMEN_CONFIG.apiBaseUrl;
 const PUBLIC_ROUTES = new Set(["splash", "login", "register", "recovery", "lock", "unlock", "loading"]);
 const ROUTE_ALIASES = {
   inicio: "home",
-  misiones: "quests",
+  misiones: "achievements",
+  quests: "achievements",
   ajustes: "settings",
   "codex/enemies": "enemies",
   "codex/memories": "memories",
@@ -15,31 +14,41 @@ const ROUTE_ALIASES = {
 
 const state = {
   section: "",
-  filter: "activas",
   rankScope: "Global",
   memorySector: "Todos",
   threatKind: "Enemigos",
   online: navigator.onLine,
-  offlineQueue: JSON.parse(localStorage.getItem("lumen_offline_queue") || "[]"),
+  offlineQueue: [],
+  offlineMode: false,
   apiOnline: false,
   apiError: "",
   account: null,
   apiDataLoaded: false,
   progress: {
-    act_name: "Acto II: Fábrica hundida",
-    act_progress: 0.65,
-    overall_completion: 0.38,
-    zones_unlocked: 2,
+    act_name: "Sin partida sincronizada",
+    act_progress: 0,
+    overall_completion: 0,
+    zones_unlocked: 0,
     zones_total: 5,
-    active_quests: 4,
-    codex_unlocked: 5,
+    codex_unlocked: 0,
     codex_total: 12,
-    achievements_unlocked: 7,
-    achievements_total: 24
+    achievements_unlocked: 0,
+    achievements_total: 24,
+    current_scene: "",
+    checkpoint_id: "",
+    level: 1,
+    exp: 0,
+    playtime_seconds: 0,
+    last_session: null
   },
   features: {},
   inventory: [],
   leaderboard: { entries: [], player_rank: 0, player_score: 0 },
+  deviceStatus: {
+    location: "",
+    camera: "",
+    push: window.LUMEN_CONFIG.vapidPublicKey ? "No activadas" : "Falta configurar VAPID"
+  },
   settings: {
     language: "es",
     notifications_enabled: true,
@@ -50,7 +59,7 @@ const state = {
 
 const nav = [
   { id: "home", label: "Inicio", icon: "⌂" },
-  { id: "quests", label: "Misiones", icon: "!" },
+  { id: "achievements", label: "Logros", icon: "★" },
   { id: "inventory", label: "Inventario", icon: "◇" },
   { id: "codex", label: "Códex", icon: "▣" },
   { id: "leaderboard", label: "Ránking", icon: "▲" }
@@ -63,6 +72,12 @@ const zones = [
   { name: "Jardín metálico", subtitle: "Zona exterior", description: "Antiguo corredor de mantenimiento." },
   { name: "Distrito cero", subtitle: "Último sector", description: "El origen de la señal." }
 ];
+const zoneLabels = {
+  Interior_Fabrica: "Interior de la fábrica",
+  Exterior_Fabrica: "Exterior de la fábrica",
+  Almacen_Fabrica: "Almacén de la fábrica",
+  Avenida_Fabrica: "Avenida de la fábrica"
+};
 
 const skillInfo = [
   { id: "impact", name: "Impacto", branch: "Combate", description: "Aumenta el daño de los ataques.", cost: 1, max: 3, requires: [] },
@@ -87,16 +102,159 @@ function escapeHtml(value) {
 }
 
 function token() {
-  const value = sessionStorage.getItem("lumen_access_token");
+  return sessionStorage.getItem("lumen_access_token") ||
+    sessionStorage.getItem("lumen_refresh_token") || "";
+}
+
+function accountKey(account = state.account) {
+  return account?.sub || account?.id || account?.email || "";
+}
+
+async function persistOfflineSnapshot() {
+  const id = accountKey();
+  if (!id || !state.apiDataLoaded) return;
+  const data = {
+    progress: state.progress,
+    features: state.features,
+    inventory: state.inventory,
+    leaderboard: state.leaderboard,
+    account: state.account,
+    settings: state.settings
+  };
+  try {
+    await window.LumenOfflineStore.putSnapshot(id, data);
+    localStorage.setItem("lumen_last_account_id", id);
+    state.apiError = "";
+  } catch (error) {
+    state.apiError = `No se pudo guardar la copia offline: ${error.message}`;
+    console.error(state.apiError, error);
+  }
+}
+
+async function restoreOfflineSnapshot(id = accountKey()) {
+  if (!id) return false;
+  const snapshot = await window.LumenOfflineStore.getSnapshot(id);
+  if (!snapshot?.data?.account) return false;
+  Object.assign(state, snapshot.data);
+  state.offlineMode = true;
+  state.apiOnline = false;
+  await refreshOfflineQueue();
+  return true;
+}
+
+async function refreshOfflineQueue() {
+  const id = accountKey();
+  state.offlineQueue = id ? await window.LumenOfflineStore.listOutbox(id) : [];
+}
+
+async function queueOfflineMutation(path, body) {
+  const id = accountKey();
+  if (!id) throw new Error("Inicia sesión antes de guardar cambios offline.");
+  await window.LumenOfflineStore.enqueue(id, { method: "PUT", path, body });
+  await refreshOfflineQueue();
+  if ("serviceWorker" in navigator) {
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      if (registration.sync) await registration.sync.register("lumen-offline-sync");
+    } catch (error) {
+      console.warn("Background Sync no está disponible; se usará la reconexión de la página.", error);
+    }
+  }
+}
+
+function isRetryableError(error) {
+  return !navigator.onLine || error instanceof TypeError || error.status >= 500;
+}
+
+function clearSession() {
+  sessionStorage.removeItem("lumen_access_token");
+  sessionStorage.removeItem("lumen_access_token_expires_at");
+  sessionStorage.removeItem("lumen_refresh_token");
+  state.account = null;
+  state.apiDataLoaded = false;
+  state.offlineMode = false;
+  state.offlineQueue = [];
+}
+
+async function logoutSession() {
+  state.apiError = "";
+  const id = accountKey();
+  const refresh = sessionStorage.getItem("lumen_refresh_token");
+  if (refresh) {
+    try {
+      const response = await fetch(`${API_BASE_URL}/auth/logout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refresh })
+      });
+      if (!response.ok) throw new Error(`Error del API (${response.status}).`);
+    } catch (error) {
+      state.apiError = `No se pudo revocar la sesión en el servidor: ${error.message}`;
+      toast(state.apiError);
+    }
+  }
+  if (id) {
+    try {
+      await window.LumenOfflineStore.clearAccount(id);
+    } catch (error) {
+      state.apiError = `No se pudo eliminar la copia local: ${error.message}`;
+      console.error(state.apiError, error);
+    }
+    if (localStorage.getItem("lumen_last_account_id") === id) {
+      localStorage.removeItem("lumen_last_account_id");
+    }
+  }
+  clearSession();
+  return navigate("login");
+}
+
+function expireSession() {
+  clearSession();
+  state.offlineMode = false;
+  localStorage.removeItem("lumen_last_account_id");
+  state.section = "login";
+  if (location.hash !== "#login") location.hash = "login";
+}
+
+let refreshTask;
+async function accessToken() {
+  const access = sessionStorage.getItem("lumen_access_token");
   const expiresAt = Number(sessionStorage.getItem("lumen_access_token_expires_at") || 0);
-  if (!value || expiresAt <= Date.now()) {
-    sessionStorage.removeItem("lumen_access_token");
-    sessionStorage.removeItem("lumen_access_token_expires_at");
-    state.account = null;
-    state.apiDataLoaded = false;
+  if (access && expiresAt > Date.now()) return access;
+
+  const refresh = sessionStorage.getItem("lumen_refresh_token");
+  if (!refresh) {
+    expireSession();
     return "";
   }
-  return value;
+  if (!refreshTask) {
+    refreshTask = (async () => {
+      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refresh })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.access_token) {
+        if (response.status === 401) expireSession();
+        throw new Error(data.detail || "No se pudo renovar la sesión.");
+      }
+      sessionStorage.setItem("lumen_access_token", data.access_token);
+      sessionStorage.setItem(
+        "lumen_access_token_expires_at",
+        String(Date.now() + data.expires_in * 1000 - 30000)
+      );
+      if (data.refresh_token) {
+        sessionStorage.setItem("lumen_refresh_token", data.refresh_token);
+      }
+      return data.access_token;
+    })();
+  }
+  try {
+    return await refreshTask;
+  } finally {
+    refreshTask = null;
+  }
 }
 
 function normalizeRoute(value) {
@@ -105,13 +263,13 @@ function normalizeRoute(value) {
 }
 
 async function apiRequest(path, options = {}) {
-  const accessToken = token();
-  if (!accessToken) throw new Error("Inicia sesión para consultar tus datos.");
+  const bearer = await accessToken();
+  if (!bearer) throw new Error("Inicia sesión para consultar tus datos.");
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+      Authorization: `Bearer ${bearer}`,
       ...(options.body ? { "Content-Type": "application/json" } : {}),
       ...options.headers
     }
@@ -119,12 +277,11 @@ async function apiRequest(path, options = {}) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 401) {
-      sessionStorage.removeItem("lumen_access_token");
-      sessionStorage.removeItem("lumen_access_token_expires_at");
-      state.account = null;
-      state.apiDataLoaded = false;
+      expireSession();
     }
-    throw new Error(body.detail || `Error del API (${response.status}).`);
+    const error = new Error(body.detail || `Error del API (${response.status}).`);
+    error.status = response.status;
+    throw error;
   }
   return body;
 }
@@ -142,11 +299,50 @@ async function checkApi() {
   render();
 }
 
+function notifySyncedGameEvents(previousProgress, previousInventory, progress, inventory) {
+  if (!state.settings.notifications_enabled) return;
+
+  const previousItems = new Map();
+  for (const item of previousInventory || []) {
+    const current = previousItems.get(item.id) || { name: item.name, quantity: 0 };
+    current.quantity += Number(item.quantity) || 0;
+    previousItems.set(item.id, current);
+  }
+
+  const currentItems = new Map();
+  for (const item of inventory || []) {
+    const current = currentItems.get(item.id) || { name: item.name, quantity: 0 };
+    current.quantity += Number(item.quantity) || 0;
+    currentItems.set(item.id, current);
+  }
+
+  const messages = [];
+  for (const [id, item] of currentItems) {
+    const quantity = item.quantity - (previousItems.get(id)?.quantity || 0);
+    if (quantity > 0) messages.push(`Objeto obtenido: ${item.name} x${quantity}`);
+  }
+
+  const previousZones = new Set(previousProgress.unlocked_zones || []);
+  for (const zone of progress.unlocked_zones || []) {
+    if (!previousZones.has(zone)) {
+      const label = zoneLabels[zone] || String(zone).replace(/_/g, " ");
+      messages.push(`Nueva zona desbloqueada: ${label}`);
+    }
+  }
+  const previousAchievements = new Set(previousProgress.unlocked_achievements || []);
+  for (const id of progress.unlocked_achievements || []) {
+    if (!previousAchievements.has(id)) {
+      const achievement = state.features.achievements?.entries?.find(entry => entry.id === id);
+      messages.push(`Logro desbloqueado: ${achievement?.name || id}`);
+    }
+  }
+  if (messages.length) toast(messages.join(" · "));
+}
+
 async function loadApiData() {
   const scopes = { Global: "global", Amigos: "friends", Semanal: "weekly" };
   const paths = [
     "/me/progress",
-    "/me/mobile/quests",
     "/me/mobile/codex",
     "/me/mobile/achievements",
     "/me/mobile/threats",
@@ -155,16 +351,17 @@ async function loadApiData() {
     "/me/mobile/profile",
     "/me/inventory",
     `/leaderboard?scope=${scopes[state.rankScope] || "global"}`,
-    "/me/oidc",
+    "/auth/me",
     "/me/settings"
   ];
   const [
-    progress, quests, codex, achievements, threats, memories, skills, profile,
+    progress, codex, achievements, threats, memories, skills, profile,
     inventory, leaderboard, account, settings
   ] = await Promise.all(paths.map(path => apiRequest(path)));
+  if (state.apiDataLoaded)
+    notifySyncedGameEvents(state.progress, state.inventory, progress, inventory);
   state.progress = progress;
   state.features = {
-    quests: quests.data,
     codex: codex.data,
     achievements: achievements.data,
     threats: threats.data,
@@ -177,7 +374,11 @@ async function loadApiData() {
   state.account = account;
   state.settings = { ...state.settings, ...(settings.values || {}) };
   state.apiDataLoaded = true;
+  state.offlineMode = false;
+  state.apiOnline = true;
   state.apiError = "";
+  await persistOfflineSnapshot();
+  await refreshOfflineQueue();
 }
 
 async function refreshApiData() {
@@ -185,40 +386,110 @@ async function refreshApiData() {
   try {
     await loadApiData();
   } catch (error) {
-    state.apiError = error.message;
-    toast(error.message);
+    if (!isRetryableError(error)) {
+      state.apiError = error.message;
+      toast(error.message);
+      render();
+      return;
+    }
+    try {
+      const restored = await restoreOfflineSnapshot();
+      if (restored) {
+        state.apiError = `Sin conexión con el API. Mostrando datos guardados.`;
+        toast(state.apiError);
+      } else {
+        state.apiError = error.message;
+        toast(error.message);
+      }
+    } catch (storageError) {
+      state.apiError = `No se pudieron recuperar los datos offline: ${storageError.message}`;
+      console.error(state.apiError, storageError);
+    }
   }
   render();
 }
 
-function startLogin({ email = "", action = "", provider = "" } = {}) {
-  if (!window.crypto?.subtle) {
-    toast("Inicia la PWA desde localhost o HTTPS para autenticarte");
+async function refreshProgress() {
+  if (!token() || !state.apiDataLoaded || document.visibilityState === "hidden") return;
+  try {
+    const progress = await apiRequest("/me/progress");
+    const progressChanged = JSON.stringify(progress) !== JSON.stringify(state.progress);
+    const saveChanged = progress.last_session &&
+      progress.last_session !== state.progress.last_session;
+    let inventory = state.inventory;
+    if (saveChanged) {
+      const [updatedInventory, achievements] = await Promise.all([
+        apiRequest("/me/inventory"),
+        apiRequest("/me/mobile/achievements")
+      ]);
+      inventory = updatedInventory;
+      state.features.achievements = achievements.data;
+      notifySyncedGameEvents(state.progress, state.inventory, progress, inventory);
+    }
+    state.progress = progress;
+    state.inventory = inventory;
+    state.apiOnline = true;
+    state.offlineMode = false;
+    state.apiError = "";
+    if (progressChanged || saveChanged) {
+      await persistOfflineSnapshot();
+      render();
+    }
+  } catch (error) {
+    state.apiError = error.message;
+    if (isRetryableError(error)) {
+      state.apiOnline = false;
+      state.offlineMode = Boolean(state.apiDataLoaded);
+    }
+    render();
+  }
+}
+
+function storeSession(data) {
+  sessionStorage.setItem("lumen_access_token", data.access_token);
+  sessionStorage.setItem(
+    "lumen_access_token_expires_at",
+    String(Date.now() + data.expires_in * 1000 - 30000)
+  );
+  sessionStorage.setItem("lumen_refresh_token", data.refresh_token);
+}
+
+async function authenticate(form, register = false) {
+  const formData = new FormData(form);
+  const email = formData.get("email").toString().trim();
+  const password = formData.get("password").toString();
+  if (register && password !== formData.get("confirm_password").toString()) {
+    toast("Las contraseñas no coinciden.");
     return;
   }
-  const encode = bytes => btoa(String.fromCharCode(...bytes))
-    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  const verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
-  const stateToken = encode(crypto.getRandomValues(new Uint8Array(24)));
-  sessionStorage.setItem("lumen_oidc_verifier", verifier);
-  sessionStorage.setItem("lumen_oidc_state", stateToken);
-  crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)).then(hash => {
-    const url = new URL(`${OIDC_ISSUER}/protocol/openid-connect/auth`);
-    const params = new URLSearchParams({
-      client_id: OIDC_CLIENT_ID,
-      redirect_uri: new URL("./redirect.html", location.href).href,
-      response_type: "code",
-      scope: "openid profile email",
-      state: stateToken,
-      code_challenge: encode(new Uint8Array(hash)),
-      code_challenge_method: "S256"
+  const payload = register
+    ? {
+        username: formData.get("username").toString().trim(),
+        email,
+        password
+      }
+    : { email, password };
+  try {
+    const response = await fetch(`${API_BASE_URL}/auth/${register ? "register" : "login"}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload)
     });
-    if (email) params.set("login_hint", email);
-    if (action) params.set("kc_action", action);
-    if (provider) params.set("kc_idp_hint", provider);
-    url.search = params;
-    location.assign(url);
-  }).catch(error => toast(`No fue posible iniciar sesión: ${error.message}`));
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || `Error del API (${response.status}).`);
+    storeSession(data);
+    state.account = data.user;
+    state.apiDataLoaded = false;
+    state.apiError = "";
+    navigate("home");
+    await loadApiData();
+    if (state.offlineQueue.length) await syncQueue();
+    render();
+  } catch (error) {
+    state.apiError = error.message;
+    render();
+    toast(error.message);
+  }
 }
 
 function panel(content, accent = false) {
@@ -241,6 +512,13 @@ function progressBar(value) {
 function percent(value) {
   const number = Number(value) || 0;
   return Math.max(0, Math.min(100, Math.round(number <= 1 ? number * 100 : number)));
+}
+
+function formatPlaytime(seconds) {
+  const totalMinutes = Math.floor(Math.max(0, Number(seconds) || 0) / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return hours ? `${hours} h ${minutes} min` : `${minutes} min`;
 }
 
 function navCard(title, subtitle, route) {
@@ -270,11 +548,12 @@ function homeView() {
       <div class="panel-label">${escapeHtml(progress.act_name || "Campaña LUMEN")}</div>
       <h2 class="panel-title">SINCRONIZACIÓN DE PARTIDA</h2>
       ${progressBar(actProgress)}
+      <p class="eyebrow">Nivel ${progress.level || 1} · ${escapeHtml(progress.current_scene || "Sin escena guardada")}</p>
       <div class="summary-grid">
         <div class="metric"><strong>${percent(progress.overall_completion)}%</strong><span>Avance global</span></div>
         <div class="metric"><strong>${progress.zones_unlocked} / ${progress.zones_total}</strong><span>Zonas</span></div>
-        <div class="metric"><strong>${progress.active_quests}</strong><span>Misiones activas</span></div>
         <div class="metric"><strong>${progress.achievements_unlocked} / ${progress.achievements_total}</strong><span>Logros</span></div>
+        <div class="metric"><strong>${escapeHtml(formatPlaytime(progress.playtime_seconds))}</strong><span>Tiempo jugado</span></div>
       </div>
     `, true)}
     ${navCard("Resumen de progreso", `${progress.zones_unlocked} de ${progress.zones_total} zonas desbloqueadas`, "progress")}
@@ -285,19 +564,15 @@ function homeView() {
 
 function loginView() {
   return authShell("Iniciar sesión", `
-    <p class="eyebrow">Acceso seguro administrado por Keycloak. La PWA nunca recibe tu contraseña.</p>
+    <p class="eyebrow">Tu cuenta LUMEN se valida con la API local; la contraseña se almacena como hash en PostgreSQL.</p>
     <form id="loginForm" class="auth-form">
       <label class="field">Correo electrónico<input name="email" type="email" autocomplete="username" required placeholder="operador@correo.com"></label>
-      <button class="primary-button" type="submit">CONTINUAR CON KEYCLOAK</button>
+      <label class="field">Contraseña<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+      <button class="primary-button" type="submit">INICIAR SESIÓN</button>
     </form>
     <div class="link-row">
       <button class="text-button" type="button" data-nav="recovery">¿Olvidaste tu contraseña?</button>
       <button class="text-button" type="button" data-nav="register">Crear cuenta</button>
-    </div>
-    <button class="text-button" type="button" data-nav="lock">¿Cuenta bloqueada?</button>
-    <div class="provider-list">
-      <span class="eyebrow">O CONTINÚA CON</span>
-      ${["google", "apple", "github"].map(provider => `<button class="secondary-button" type="button" data-provider="${provider}">${provider[0].toUpperCase() + provider.slice(1)}</button>`).join("")}
     </div>
     ${state.loginMessage ? `<p class="status-message">${escapeHtml(state.loginMessage)}</p>` : ""}
     ${state.apiError ? `<p class="status-message error" role="alert">${escapeHtml(state.apiError)}</p>` : ""}
@@ -306,25 +581,21 @@ function loginView() {
 
 function registerView() {
   return authShell("Crear cuenta", `
-    <p class="eyebrow">Continúa en Keycloak y elige “Registrarse”. Ahí crearás tu contraseña; la PWA nunca la recibe.</p>
+    <p class="eyebrow">La cuenta se crea en la API LUMEN y se comparte con el juego y la app mobile.</p>
     <form id="registerForm" class="auth-form">
-      <label class="field">Correo electrónico (opcional)<input name="email" type="email" autocomplete="email" placeholder="operador@correo.com"></label>
-      <button class="primary-button" type="submit">CONTINUAR CON KEYCLOAK</button>
+      <label class="field">Nombre de operador<input name="username" type="text" autocomplete="nickname" minlength="2" maxlength="80" required></label>
+      <label class="field">Correo electrónico<input name="email" type="email" autocomplete="email" required placeholder="operador@correo.com"></label>
+      <label class="field">Contraseña<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label class="field">Confirmar contraseña<input name="confirm_password" type="password" autocomplete="new-password" minlength="8" required></label>
+      <button class="primary-button" type="submit">CREAR CUENTA</button>
     </form>
     <button class="text-button" type="button" data-nav="login">¿Ya tienes cuenta? Inicia sesión</button>
-    <div class="provider-list"><span class="eyebrow">O REGÍSTRATE CON</span>
-      ${["google", "apple", "github"].map(provider => `<button class="secondary-button" type="button" data-provider="${provider}">${provider[0].toUpperCase() + provider.slice(1)}</button>`).join("")}
-    </div>
   `, "REGISTRO SEGURO");
 }
 
 function recoveryView() {
   return authShell("Recuperar contraseña", `
-    <p class="eyebrow">La recuperación se realiza en Keycloak. Debe estar habilitada en el realm y configurado el correo saliente (SMTP).</p>
-    <form id="recoveryForm" class="auth-form">
-      <label class="field">Correo electrónico<input name="email" type="email" autocomplete="email" required placeholder="operador@correo.com"></label>
-      <button class="primary-button" type="submit">CONTINUAR CON KEYCLOAK</button>
-    </form>
+    <p class="eyebrow">El restablecimiento por correo requiere configurar un servicio SMTP. Contacta al administrador de LUMEN para recuperar el acceso.</p>
     <button class="text-button" type="button" data-nav="login">Volver al inicio de sesión</button>
   `, "RECUPERACIÓN SEGURA");
 }
@@ -346,45 +617,16 @@ function loadingView() {
 
 function lockView() {
   return authShell("Cuenta bloqueada", `
-    <p>Keycloak administra los intentos y bloqueos de acceso.</p>
-    <button class="primary-button" type="button" data-nav="unlock">RECUPERAR ACCESO</button>
-    <button class="secondary-button" type="button" data-nav="login">VOLVER AL INICIO DE SESIÓN</button>
-    <a class="text-button" href="mailto:soporte@lumen.dev">Contactar soporte técnico</a>
+    <p>El acceso local no bloquea la cuenta automáticamente. Verifica tus credenciales o contacta al administrador.</p>
+    <button class="primary-button" type="button" data-nav="login">VOLVER AL INICIO DE SESIÓN</button>
   `, "SEGURIDAD DE CUENTA");
 }
 
 function unlockView() {
   return authShell("Desbloquear cuenta", `
-    <p>El API de prueba no administra códigos de desbloqueo. Restablece tu contraseña o desbloquea la cuenta desde la pantalla segura de Keycloak.</p>
-    <button class="primary-button" type="button" data-nav="recovery">ABRIR RECUPERACIÓN DE CUENTA</button>
+    <p>La recuperación por correo todavía no está configurada. Contacta al administrador de LUMEN.</p>
     <button class="text-button" type="button" data-nav="login">Volver al inicio de sesión</button>
   `, "SEGURIDAD DE CUENTA");
-}
-
-function questList() {
-  return state.features.quests?.entries || [];
-}
-
-function missionsView() {
-  const all = questList();
-  const active = all.filter(item => item.progress < item.target);
-  const completed = all.filter(item => item.progress >= item.target);
-  const visible = state.filter === "completadas" ? completed : active;
-  return `${header("Misiones", "home")}
-    ${panel(`<div class="quest-row"><strong>${active.length} misiones activas</strong><span class="status">${completed.filter(item => !item.reward_claimed).length} por reclamar</span></div>`, true)}
-    <div class="segment">
-      <button type="button" data-filter="activas" class="${state.filter === "activas" ? "active" : ""}">Activas (${active.length})</button>
-      <button type="button" data-filter="completadas" class="${state.filter === "completadas" ? "active" : ""}">Completadas (${completed.length})</button>
-    </div>
-    ${visible.length ? visible.map(quest => panel(`
-      <div class="quest-row"><h3>&gt; ${escapeHtml(quest.title)}</h3><span class="status">${quest.reward_claimed ? "RECLAMADA" : quest.progress >= quest.target ? "COMPLETADA" : "EN CURSO"}</span></div>
-      <div class="panel-label">Progreso ${quest.progress} / ${quest.target}</div>
-      ${progressBar(quest.progress / quest.target * 100)}
-      <p class="eyebrow">Sector: ${escapeHtml(quest.location)} · Recompensa: ${escapeHtml(quest.reward)}</p>
-      ${quest.progress >= quest.target && !quest.reward_claimed ? `<button class="primary-button" type="button" data-claim="quests" data-id="${escapeHtml(quest.id)}">RECLAMAR RECOMPENSA</button>` : ""}
-    `)).join("") : panel(state.filter === "activas" ? "No hay misiones activas." : "Aún no hay misiones completadas.")}
-    ${navCard("Progreso de partida", "Consulta el avance global de la campaña", "progress")}
-    ${navCard("Mapa de zonas", "Explora los sectores y sus objetivos", "map")}`;
 }
 
 function inventoryView() {
@@ -432,14 +674,42 @@ function achievementsView() {
   const entries = state.features.achievements?.entries || [];
   const total = state.features.achievements?.total || entries.length;
   const complete = entries.filter(entry => entry.progress >= entry.target).length;
-  return `${header("Logros", "home")}
-    ${panel(`<div class="panel-label">Logros desbloqueados</div><strong>${complete} / ${total}</strong>${progressBar(total ? complete / total * 100 : 0)}`, true)}
-    ${entries.length ? entries.map(entry => panel(`
-      <button class="item-detail" type="button" data-detail="achievement" data-id="${escapeHtml(entry.id)}">
-        <span class="item-icon">${entry.progress >= entry.target ? "★" : "◇"}</span><span><strong>${escapeHtml(entry.name)}</strong><br><span class="eyebrow">${entry.progress >= entry.target ? "Completado" : `${entry.progress} / ${entry.target}`}</span><br><span class="eyebrow">Recompensa: ${escapeHtml(entry.reward)}</span></span>
-      </button>
-      ${entry.progress >= entry.target && !entry.reward_claimed ? `<button class="secondary-button" type="button" data-claim="achievements" data-id="${escapeHtml(entry.id)}">RECLAMAR RECOMPENSA</button>` : entry.reward_claimed ? `<span class="eyebrow">Recompensa reclamada</span>` : progressBar(entry.progress / entry.target * 100)}
-    `)).join("") : panel("Completa misiones y explora para registrar logros.")}
+  const claimable = entries.filter(entry => entry.progress >= entry.target && !entry.reward_claimed).length;
+  const beginnerIds = ["first-conversation", "first-item", "first-chest", "first-new-zone"];
+  const orderedEntries = [...entries].sort((a, b) => {
+    const aIndex = beginnerIds.indexOf(a.id);
+    const bIndex = beginnerIds.indexOf(b.id);
+    if (aIndex !== -1 || bIndex !== -1)
+      return (aIndex === -1 ? beginnerIds.length : aIndex) - (bIndex === -1 ? beginnerIds.length : bIndex);
+    return Number(b.progress >= b.target) - Number(a.progress >= a.target);
+  });
+  return `${header("Logros", "home", "OBJETIVOS DE PARTIDA")}
+    ${panel(`
+      <div class="achievement-overview">
+        <div><span class="panel-label">Desbloqueados</span><strong class="large-number">${complete} / ${total}</strong></div>
+        <span class="eyebrow">${claimable ? `${claimable} recompensa${claimable === 1 ? "" : "s"} por reclamar` : "Sigue explorando para descubrir más"}</span>
+      </div>
+      ${progressBar(total ? complete / total * 100 : 0)}
+    `, true)}
+    ${entries.length ? `<div class="achievement-grid">${orderedEntries.map(entry => {
+      const unlocked = entry.progress >= entry.target;
+      return `<article class="panel achievement-card ${unlocked ? "is-unlocked" : ""}">
+        <button class="item-detail achievement-open" type="button" data-detail="achievement" data-id="${escapeHtml(entry.id)}">
+          <span class="achievement-icon" aria-hidden="true">${unlocked ? "★" : "◇"}</span>
+          <span class="achievement-copy"><strong>${escapeHtml(entry.name)}</strong><span>${escapeHtml(entry.description)}</span></span>
+          <span class="achievement-state ${unlocked ? "is-unlocked" : ""}">${unlocked ? "Listo" : "En progreso"}</span>
+        </button>
+        <div class="achievement-footer">
+          <span>${unlocked ? "Completado" : `${entry.progress} / ${entry.target}`}</span>
+          <span>Recompensa: ${escapeHtml(entry.reward)}</span>
+        </div>
+        ${unlocked
+          ? entry.reward_claimed
+            ? `<span class="achievement-claimed">Recompensa reclamada</span>`
+            : `<button class="secondary-button full-width" type="button" data-claim="achievements" data-id="${escapeHtml(entry.id)}">Reclamar recompensa</button>`
+          : progressBar(entry.target ? entry.progress / entry.target * 100 : 0)}
+      </article>`;
+    }).join("")}</div>` : panel("Habla con personajes, recoge objetos y explora para desbloquear tus primeros logros.")}
     ${navCard("Ver progreso de partida", "Avance global de la campaña", "progress")}`;
 }
 
@@ -472,7 +742,7 @@ function mapView() {
       <p class="eyebrow">Acto ${percent(state.progress.act_progress)}% completado</p>`)}
     <h2 class="section-heading">ZONAS DE JEFE</h2>
     ${zones.slice(3).map((zone, index) => panel(`<strong>${escapeHtml(zone.name)}</strong><p class="eyebrow">Jefe: ${index ? "El Conductor" : "El Jardinero"} · ${index + 3 < unlocked ? "Desbloqueada" : "Bloqueada"}</p>`)).join("")}
-    ${navCard("Misiones activas", "Consulta tus objetivos en curso", "quests")}
+    ${navCard("Ver logros", "Consulta objetivos y recompensas", "achievements")}
     ${navCard("Progreso de partida", "Resumen de tu aventura", "progress")}`;
 }
 
@@ -483,8 +753,13 @@ function progressView() {
       <p class="eyebrow">Acto actual</p><h2>${escapeHtml(value.act_name || "Sin partida")}</h2>${progressBar(percent(value.act_progress))}
       <p class="eyebrow">Finalización global · ${percent(value.overall_completion)}%</p>${progressBar(percent(value.overall_completion))}`, true)}
     <div class="metric-grid">
+      ${metric("Nivel actual", value.level || 1)}
+      ${metric("Experiencia", value.exp || 0)}
+      ${metric("Tiempo jugado", formatPlaytime(value.playtime_seconds))}
+      ${metric("Escena guardada", value.current_scene || "Sin partida")}
+      ${metric("Checkpoint", value.checkpoint_id || "—")}
+      ${metric("Última sincronización", value.last_session ? new Date(value.last_session).toLocaleString("es-MX") : "Sin sincronizar")}
       ${metric("Zonas restauradas", `${value.zones_unlocked} / ${value.zones_total}`)}
-      ${metric("Misiones activas", value.active_quests)}
       ${metric("Códex descubierto", `${value.codex_unlocked} / ${value.codex_total}`)}
       ${metric("Logros obtenidos", `${value.achievements_unlocked} / ${value.achievements_total}`)}
     </div>
@@ -532,21 +807,29 @@ function profileView() {
     ${metric("Usuario", account.username || "—")}
     ${metric("Correo", account.email || "—")}
     ${metric("Cuenta creada", account.created_at ? new Date(account.created_at).toLocaleDateString("es-MX") : "—")}
-    ${panel("<strong>Cuentas vinculadas</strong><p class=\"eyebrow\">La administración de proveedores está disponible en Keycloak.</p>")}
-    <button class="secondary-button full-width" type="button" data-action="logout">CERRAR SESIÓN</button>
+    ${panel("<strong>Cuentas vinculadas</strong><p class=\"eyebrow\">El acceso se administra con tu cuenta LUMEN.</p>")}
+    ${token()
+      ? `<button class="secondary-button full-width" type="button" data-action="logout">CERRAR SESIÓN</button>`
+      : `<button class="secondary-button full-width" type="button" data-action="login">INICIAR SESIÓN PARA SINCRONIZAR</button>`}
     <button class="text-button full-width" type="button" data-action="delete-account">ELIMINAR CUENTA</button>`;
 }
 
 function settingsView() {
   const settings = state.settings;
   return `${header("Ajustes", "home")}
-    ${panel(`<div class="settings-row"><div><strong>Conexión con API</strong><br><span class="eyebrow">${state.apiOnline ? "API disponible" : "API no disponible"} · ${state.account ? `Sesión: ${escapeHtml(state.account.username)}` : "Sin sesión"}</span></div><button class="secondary-button" type="button" data-action="${state.account ? "logout" : "login"}">${state.account ? "CERRAR SESIÓN" : "INICIAR SESIÓN"}</button></div>${state.apiError ? `<p class="status-message error" role="alert">${escapeHtml(state.apiError)}</p>` : ""}`, true)}
+    ${panel(`<div class="settings-row"><div><strong>Conexión con API</strong><br><span class="eyebrow">${state.apiOnline ? "API disponible" : state.offlineMode ? "Datos guardados en este dispositivo" : "API no disponible"} · ${state.account ? `Cuenta: ${escapeHtml(state.account.username)}` : "Sin sesión"}</span></div><button class="secondary-button" type="button" data-action="${token() ? "logout" : "login"}">${token() ? "CERRAR SESIÓN" : "INICIAR SESIÓN"}</button></div>${state.apiError ? `<p class="status-message error" role="alert">${escapeHtml(state.apiError)}</p>` : ""}`, true)}
     ${panel(`<h2>Preferencias</h2>
       <label class="settings-row">Idioma<select data-setting="language"><option value="es" ${settings.language === "es" ? "selected" : ""}>Español</option><option value="en" ${settings.language === "en" ? "selected" : ""}>English</option></select></label>
       <label class="settings-row">Notificaciones<input type="checkbox" data-setting="notifications_enabled" ${settings.notifications_enabled ? "checked" : ""}></label>
       <label class="settings-row">Efecto CRT<input type="checkbox" data-setting="crt_enabled" ${settings.crt_enabled ? "checked" : ""}></label>
       <label class="settings-control">Volumen · ${Math.round((settings.sound_volume || 0) * 100)}%<input type="range" min="0" max="1" step="0.05" value="${settings.sound_volume ?? 0.7}" data-setting="sound_volume"></label>`)}
-    ${panel(`<h2>Cuenta</h2>${navCard("Cuentas vinculadas", "Gestionar proveedores conectados", "profile")}${navCard("Restablecer contraseña", "La administra Keycloak", "recovery")}<button class="text-button" type="button" data-action="privacy">Privacidad y datos</button>`)}
+    ${panel(`<h2>APIs del dispositivo</h2>
+      <div class="settings-control"><strong>Notificaciones Push</strong><span class="eyebrow" role="status" aria-live="polite">${escapeHtml(state.deviceStatus.push)}</span>
+        <div class="settings-row"><button class="secondary-button" type="button" data-action="push-enable">ACTIVAR PUSH</button><button class="secondary-button" type="button" data-action="push-disable">DESACTIVAR</button></div>
+      </div>
+      <div class="settings-control"><strong>Geolocalización</strong><span class="eyebrow" role="status" aria-live="polite">${escapeHtml(state.deviceStatus.location || "No solicitada")}</span><button class="secondary-button" type="button" data-action="geolocation">CONSULTAR UBICACIÓN</button><span class="eyebrow">Las coordenadas se muestran localmente y no se envían al API.</span></div>
+      <div class="settings-control"><strong>Cámara</strong><span class="eyebrow" role="status" aria-live="polite">${escapeHtml(state.deviceStatus.camera || "Apagada")}</span><button class="secondary-button" type="button" data-action="camera">ABRIR CÁMARA</button><span class="eyebrow">El video no se guarda ni se transmite.</span></div>`)}
+    ${panel(`<h2>Cuenta</h2>${navCard("Cuentas vinculadas", "Gestionar tu cuenta LUMEN", "profile")}${navCard("Restablecer contraseña", "Recuperación por correo aún no configurada", "recovery")}<button class="text-button" type="button" data-action="privacy">Privacidad y datos</button>`)}
     ${panel(`<h2>Acerca de</h2>${navCard("Acerca del software", "Versión y características", "about-software")}${navCard("Acerca del equipo", "Conoce al equipo de LUMEN", "about-team")}`)}
     <div class="sync-footer"><span class="eyebrow">${state.online ? "Conectado" : "Modo offline"} · Cola: ${state.offlineQueue.length}</span><button class="secondary-button" type="button" data-action="sync">SINCRONIZAR</button></div>`;
 }
@@ -560,10 +843,10 @@ function aboutSoftwareView() {
     ["Desarrollador principal", "Derek Sesni · Lead Programmer / Game Designer"]
   ];
   const features = [
-    ["Progreso e inventario", "Consulta el avance, las misiones y los objetos sincronizados con el API de LUMEN."],
+    ["Progreso e inventario", "Consulta el avance, los logros y los objetos sincronizados con el API de LUMEN."],
     ["Códex", "Explora personajes, amenazas y fragmentos narrativos."],
     ["Habilidades y logros", "Revisa tus habilidades y reclama logros completados."],
-    ["Acceso seguro", "Autenticación con Keycloak mediante OpenID Connect y PKCE."]
+    ["Acceso seguro", "Autenticación local con cuentas LUMEN y contraseñas protegidas."]
   ];
   return `${header("Acerca del software", "settings")}
     ${panel(`<h2>Ficha técnica</h2>${items.map(([label, value]) => `<p><span class="eyebrow">${label}</span><br><strong>${value}</strong></p>`).join("")}`, true)}
@@ -621,7 +904,6 @@ function render() {
     unlock: unlockView,
     loading: loadingView,
     home: homeView,
-    quests: missionsView,
     inventory: inventoryView,
     codex: codexView,
     enemies: threatsView,
@@ -636,9 +918,10 @@ function render() {
     "about-software": aboutSoftwareView,
     "about-team": aboutTeamView
   };
-  $("#app").innerHTML = (views[state.section] || (token() ? homeView : loginView))();
+  const signedIn = Boolean(token() || state.offlineMode);
+  $("#app").innerHTML = (views[state.section] || (signedIn ? homeView : loginView))();
   const bottomNav = $("#bottomNav");
-  const showNav = Boolean(token()) && !PUBLIC_ROUTES.has(state.section);
+  const showNav = signedIn && !PUBLIC_ROUTES.has(state.section);
   bottomNav.hidden = !showNav;
   bottomNav.innerHTML = showNav ? nav.map(item =>
     `<button type="button" class="nav-button ${state.section === item.id ? "active" : ""}" data-nav="${item.id}" aria-label="${item.label}">
@@ -653,7 +936,7 @@ function render() {
 
 function navigate(route) {
   let destination = normalizeRoute(route);
-  if (!token() && !PUBLIC_ROUTES.has(destination)) destination = "login";
+  if (!token() && !state.offlineMode && !PUBLIC_ROUTES.has(destination)) destination = "login";
   if (token() && ["login", "register", "splash"].includes(destination)) destination = "home";
   state.section = destination;
   if (location.hash !== `#${destination}`) location.hash = destination;
@@ -676,12 +959,11 @@ function openDetails(title, body) {
 
 async function saveSettings() {
   try {
-    const response = await apiRequest("/me/settings", {
-      method: "PUT",
-      body: JSON.stringify({ values: state.settings })
-    });
-    state.settings = { ...state.settings, ...(response.values || {}) };
-    toast("Preferencias guardadas");
+    const body = { values: state.settings };
+    const result = await saveIdempotentMutation("/me/settings", body);
+    if (result?.values) state.settings = { ...state.settings, ...result.values };
+    await persistOfflineSnapshot();
+    toast(result?.queued ? "Preferencias guardadas offline; se sincronizarán al reconectar." : "Preferencias guardadas");
   } catch (error) {
     state.apiError = error.message;
     toast(error.message);
@@ -705,10 +987,12 @@ async function claimReward(feature, id) {
 async function changeAvatar(id) {
   try {
     const profile = { ...(state.features.profile || {}), avatar_id: id };
-    await apiRequest("/me/mobile/profile", { method: "PUT", body: JSON.stringify({ data: profile }) });
-    await loadApiData();
+    const result = await saveIdempotentMutation("/me/mobile/profile", { data: profile });
+    state.features.profile = profile;
+    if (!result?.queued) await loadApiData();
+    else await persistOfflineSnapshot();
     render();
-    toast("Avatar actualizado");
+    toast(result?.queued ? "Avatar guardado offline; se sincronizará al reconectar." : "Avatar actualizado");
   } catch (error) {
     state.apiError = error.message;
     render();
@@ -722,19 +1006,154 @@ async function syncQueue() {
     return;
   }
   if (!token()) {
-    if (state.offlineQueue.length) toast("Inicia sesión para sincronizar con el API");
+    if (state.offlineQueue.length) toast("Inicia sesión con esta cuenta para sincronizar los cambios guardados.");
     return;
   }
   try {
+    await refreshOfflineQueue();
+    let synced = 0;
+    for (const operation of state.offlineQueue) {
+      if (operation.method !== "PUT" ||
+          !["/me/settings", "/me/mobile/profile"].includes(operation.path)) {
+        throw new Error(`Operación offline no permitida: ${operation.path}`);
+      }
+      await apiRequest(operation.path, {
+        method: operation.method,
+        body: JSON.stringify(operation.body)
+      });
+      await window.LumenOfflineStore.removeOutbox(operation.id);
+      synced++;
+    }
     await loadApiData();
-    state.offlineQueue = [];
-    localStorage.setItem("lumen_offline_queue", "[]");
+    await refreshOfflineQueue();
     render();
-    toast("Datos actualizados desde el API");
+    toast(synced ? `${synced} cambio(s) sincronizado(s) con el API.` : "Datos actualizados desde el API");
   } catch (error) {
     state.apiError = error.message;
+    await refreshOfflineQueue();
     render();
     toast(error.message);
+  }
+}
+
+function applicationServerKey(value) {
+  const padding = "=".repeat((4 - value.length % 4) % 4);
+  const decoded = atob((value + padding).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(decoded, character => character.charCodeAt(0));
+}
+
+async function enablePushNotifications() {
+  const publicKey = window.LUMEN_CONFIG.vapidPublicKey;
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    throw new Error("Este navegador no admite notificaciones Push.");
+  }
+  if (!publicKey) {
+    throw new Error("Falta configurar la clave pública VAPID de la PWA.");
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") throw new Error("El permiso de notificaciones no fue concedido.");
+  const registration = await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: applicationServerKey(publicKey)
+    });
+  }
+  await apiRequest("/me/push-subscriptions", {
+    method: "PUT",
+    body: JSON.stringify({ subscription: subscription.toJSON() })
+  });
+  state.deviceStatus.push = "Activas";
+  render();
+  toast("Notificaciones Push activadas");
+}
+
+async function disablePushNotifications() {
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription();
+  if (subscription) {
+    await apiRequest("/me/push-subscriptions", {
+      method: "DELETE",
+      body: JSON.stringify({ endpoint: subscription.endpoint })
+    });
+    await subscription.unsubscribe();
+  }
+  state.deviceStatus.push = "Desactivadas";
+  render();
+  toast("Notificaciones Push desactivadas");
+}
+
+function requestDeviceLocation() {
+  if (!window.isSecureContext) {
+    state.deviceStatus.location = "Requiere HTTPS o localhost";
+    render();
+    return;
+  }
+  if (!("geolocation" in navigator)) {
+    state.deviceStatus.location = "No disponible en este navegador";
+    render();
+    return;
+  }
+  state.deviceStatus.location = "Solicitando permiso…";
+  render();
+  navigator.geolocation.getCurrentPosition(
+    position => {
+      const { latitude, longitude } = position.coords;
+      state.deviceStatus.location = `${latitude.toFixed(5)}, ${longitude.toFixed(5)} (solo en este dispositivo)`;
+      render();
+    },
+    error => {
+      state.deviceStatus.location = error.code === error.PERMISSION_DENIED
+        ? "Permiso denegado"
+        : `No disponible: ${error.message}`;
+      render();
+    },
+    { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+  );
+}
+
+let cameraStream;
+async function openDeviceCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("La cámara requiere HTTPS y un navegador compatible.");
+  }
+  cameraStream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: "environment" } },
+    audio: false
+  });
+  const preview = $("#cameraPreview");
+  preview.srcObject = cameraStream;
+  preview.hidden = false;
+  $("#detailTitle").textContent = "Cámara de LUMEN";
+  $("#detailBody").textContent = "La vista de cámara se procesa solo en este dispositivo.";
+  $("#detailDialog").showModal();
+  state.deviceStatus.camera = "Activa en esta sesión";
+  render();
+}
+
+function stopDeviceCamera() {
+  if (cameraStream) {
+    cameraStream.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+  }
+  const preview = $("#cameraPreview");
+  preview.srcObject = null;
+  preview.hidden = true;
+  state.deviceStatus.camera = "Apagada";
+}
+
+async function saveIdempotentMutation(path, body) {
+  if (!token() || !navigator.onLine) {
+    await queueOfflineMutation(path, body);
+    return { queued: true };
+  }
+  try {
+    return await apiRequest(path, { method: "PUT", body: JSON.stringify(body) });
+  } catch (error) {
+    if (!isRetryableError(error)) throw error;
+    await queueOfflineMutation(path, body);
+    return { queued: true };
   }
 }
 
@@ -742,9 +1161,6 @@ document.addEventListener("click", event => {
   const target = event.target;
   const navButton = target.closest("[data-nav]");
   if (navButton) return navigate(navButton.dataset.nav);
-
-  const filter = target.closest("[data-filter]");
-  if (filter) { state.filter = filter.dataset.filter; return render(); }
 
   const rank = target.closest("[data-rank]");
   if (rank) {
@@ -782,23 +1198,37 @@ document.addEventListener("click", event => {
     });
   }
 
-  const provider = target.closest("[data-provider]");
-  if (provider) return startLogin({ provider: provider.dataset.provider });
-
   const actionButton = target.closest("[data-action]");
   if (!actionButton) return;
   if (actionButton.dataset.action === "logout") {
-    sessionStorage.removeItem("lumen_access_token");
-    sessionStorage.removeItem("lumen_access_token_expires_at");
-    state.account = null;
-    state.apiDataLoaded = false;
-    state.apiError = "";
-    return navigate("login");
+    return logoutSession();
   }
   if (actionButton.dataset.action === "login") return navigate("login");
   if (actionButton.dataset.action === "sync") return syncQueue();
+  if (actionButton.dataset.action === "geolocation") return requestDeviceLocation();
+  if (actionButton.dataset.action === "camera") {
+    return openDeviceCamera().catch(error => {
+      state.deviceStatus.camera = error.message;
+      render();
+      toast(error.message);
+    });
+  }
+  if (actionButton.dataset.action === "push-enable") {
+    return enablePushNotifications().catch(error => {
+      state.apiError = error.message;
+      render();
+      toast(error.message);
+    });
+  }
+  if (actionButton.dataset.action === "push-disable") {
+    return disablePushNotifications().catch(error => {
+      state.apiError = error.message;
+      render();
+      toast(error.message);
+    });
+  }
   if (actionButton.dataset.action === "delete-account") {
-    return openDetails("Eliminar cuenta", "La API móvil de pruebas no permite eliminar cuentas. Contacta soporte o administra la cuenta desde Keycloak.");
+    return openDetails("Eliminar cuenta", "La eliminación de cuentas requiere asistencia del administrador de LUMEN.");
   }
   if (actionButton.dataset.action === "privacy") {
     return openDetails("Privacidad", "Tus preferencias y progreso se sincronizan con el servicio LUMEN asociado a tu cuenta.");
@@ -814,10 +1244,8 @@ document.addEventListener("submit", event => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
   event.preventDefault();
-  const email = new FormData(form).get("email")?.toString().trim() || "";
-  if (form.id === "loginForm") startLogin({ email });
-  if (form.id === "registerForm") startLogin({ email, action: "REGISTER" });
-  if (form.id === "recoveryForm") startLogin({ email, action: "UPDATE_PASSWORD" });
+  if (form.id === "loginForm") authenticate(form);
+  if (form.id === "registerForm") authenticate(form, true);
 });
 
 document.addEventListener("change", event => {
@@ -828,6 +1256,7 @@ document.addEventListener("change", event => {
   saveSettings();
 });
 
+$("#detailDialog").addEventListener("close", stopDeviceCamera);
 window.addEventListener("hashchange", () => {
   const requested = normalizeRoute(location.hash.slice(1));
   navigate(requested);
@@ -835,12 +1264,18 @@ window.addEventListener("hashchange", () => {
 window.addEventListener("online", () => {
   state.online = true;
   checkApi();
-  syncQueue();
+  if (token()) syncQueue();
+  else if (state.offlineQueue.length) {
+    toast("Conexión recuperada. Inicia sesión con la misma cuenta para sincronizar los cambios.");
+  }
 });
 window.addEventListener("offline", () => {
   state.online = false;
   render();
   toast("Modo offline activado");
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshProgress();
 });
 
 let deferredPrompt;
@@ -872,14 +1307,61 @@ window.addEventListener("appinstalled", () => {
   toast("LUMEN instalada");
 });
 
-navigator.serviceWorker?.register("./sw.js");
+const hadServiceWorkerController = Boolean(navigator.serviceWorker?.controller);
+let reloadingForServiceWorker = false;
+navigator.serviceWorker?.addEventListener("controllerchange", () => {
+  if (!hadServiceWorkerController || reloadingForServiceWorker) return;
+  reloadingForServiceWorker = true;
+  window.location.reload();
+});
 navigator.serviceWorker?.addEventListener("message", event => {
   if (event.data?.type === "SYNC_OFFLINE_QUEUE") syncQueue();
 });
 
-state.section = normalizeRoute(location.hash.slice(1));
-if (!token() && !PUBLIC_ROUTES.has(state.section)) state.section = "login";
-if (token() && ["login", "register", "splash"].includes(state.section)) state.section = "home";
-render();
-checkApi();
-if (token()) refreshApiData();
+async function initializeApp() {
+  state.section = normalizeRoute(location.hash.slice(1));
+  if (!token() && !PUBLIC_ROUTES.has(state.section)) state.section = "login";
+  if (token() && ["login", "register", "splash"].includes(state.section)) state.section = "home";
+  render();
+
+  if ("serviceWorker" in navigator) {
+    try {
+      const registration = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
+      await registration.update();
+      if (registration.pushManager && "Notification" in window &&
+          Notification.permission === "granted" &&
+          await registration.pushManager.getSubscription()) {
+        state.deviceStatus.push = "Activas";
+      }
+    } catch (error) {
+      state.apiError = `No se pudo iniciar el Service Worker: ${error.message}`;
+      console.error(state.apiError, error);
+      render();
+    }
+  } else {
+    state.apiError = "Este navegador no admite Service Workers; la PWA requiere HTTPS.";
+    render();
+  }
+
+  checkApi();
+  if (token()) {
+    await refreshApiData();
+  } else if (!navigator.onLine) {
+    try {
+      const restored = await restoreOfflineSnapshot(localStorage.getItem("lumen_last_account_id"));
+      if (restored) {
+        state.section = "home";
+        render();
+        toast("Modo offline: se muestran los últimos datos sincronizados.");
+      }
+    } catch (error) {
+      state.apiError = `No se pudieron recuperar los datos offline: ${error.message}`;
+      console.error(state.apiError, error);
+      render();
+    }
+  }
+}
+
+initializeApp();
+setInterval(refreshProgress, 5000);
+window.addEventListener("pagehide", stopDeviceCamera);

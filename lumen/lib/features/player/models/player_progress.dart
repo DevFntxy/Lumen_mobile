@@ -12,6 +12,11 @@ class PlayerProgress {
     required this.codexTotal,
     required this.achievementsUnlocked,
     required this.achievementsTotal,
+    this.currentScene = '',
+    this.checkpointId = '',
+    this.level = 1,
+    this.experience = 0,
+    this.playtimeSeconds = 0,
   });
 
   final String actName;
@@ -29,4 +34,9 @@ class PlayerProgress {
   final int codexTotal;
   final int achievementsUnlocked;
   final int achievementsTotal;
+  final String currentScene;
+  final String checkpointId;
+  final int level;
+  final int experience;
+  final int playtimeSeconds;
 }

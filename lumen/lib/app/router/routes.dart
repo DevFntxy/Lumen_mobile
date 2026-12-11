@@ -26,7 +26,7 @@ abstract final class AppRoutes {
   /// Secciones de la barra de navegación inferior, en orden.
   static const List<String> tabPaths = [
     home,
-    quests,
+    achievements,
     inventory,
     codex,
     leaderboard,

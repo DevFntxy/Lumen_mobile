@@ -35,7 +35,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
     String? restoreError;
     await Future.wait<void>([
       controller.restore().catchError((Object error) {
-        restoreError = 'No se pudo restaurar la sesión de Keycloak: $error';
+        restoreError = 'No se pudo restaurar la sesión LUMEN: $error';
       }),
       Future<void>.delayed(_minimumDuration),
     ]);
