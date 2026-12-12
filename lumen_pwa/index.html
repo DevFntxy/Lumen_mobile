@@ -11,25 +11,25 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/Icon-192.png">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=8">
+  <link rel="stylesheet" href="styles.css?v=9">
 </head>
 <body>
   <div class="scanlines" aria-hidden="true"></div>
-  <main id="app" class="app-shell" aria-live="polite"></main>
+  <main id="app" class="app-shell"></main>
   <nav class="bottom-nav" id="bottomNav" aria-label="Navegación principal"></nav>
   <div id="installBanner" class="install-banner" hidden>
     <span>Instalar LUMEN</span>
     <button id="installButton" type="button">INSTALAR</button>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <dialog id="detailDialog" class="detail-dialog">
+  <dialog id="detailDialog" class="detail-dialog" aria-labelledby="detailTitle">
     <h2 id="detailTitle"></h2>
     <p id="detailBody"></p>
     <video id="cameraPreview" class="camera-preview" aria-label="Vista en vivo de la cámara" playsinline autoplay hidden></video>
     <form method="dialog"><button class="secondary-button" type="submit">CERRAR</button></form>
   </dialog>
-  <script src="config.js?v=3"></script>
+  <script src="config.js?v=4"></script>
   <script src="offline-store.js?v=1"></script>
-  <script src="app.js?v=13"></script>
+  <script src="app.js?v=14"></script>
 </body>
 </html>

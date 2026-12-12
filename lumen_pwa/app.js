@@ -409,32 +409,31 @@ async function refreshApiData() {
   render();
 }
 
+let progressRefreshInFlight = false;
+
 async function refreshProgress() {
-  if (!token() || !state.apiDataLoaded || document.visibilityState === "hidden") return;
+  if (
+    progressRefreshInFlight ||
+    !token() ||
+    !state.apiDataLoaded ||
+    document.visibilityState === "hidden"
+  ) return;
+  progressRefreshInFlight = true;
   try {
     const progress = await apiRequest("/me/progress");
     const progressChanged = JSON.stringify(progress) !== JSON.stringify(state.progress);
     const saveChanged = progress.last_session &&
       progress.last_session !== state.progress.last_session;
-    let inventory = state.inventory;
     if (saveChanged) {
-      const [updatedInventory, achievements] = await Promise.all([
-        apiRequest("/me/inventory"),
-        apiRequest("/me/mobile/achievements")
-      ]);
-      inventory = updatedInventory;
-      state.features.achievements = achievements.data;
-      notifySyncedGameEvents(state.progress, state.inventory, progress, inventory);
+      await loadApiData();
+    } else {
+      state.progress = progress;
+      state.apiOnline = true;
+      state.offlineMode = false;
+      state.apiError = "";
+      if (progressChanged) await persistOfflineSnapshot();
     }
-    state.progress = progress;
-    state.inventory = inventory;
-    state.apiOnline = true;
-    state.offlineMode = false;
-    state.apiError = "";
-    if (progressChanged || saveChanged) {
-      await persistOfflineSnapshot();
-      render();
-    }
+    if (progressChanged || saveChanged) render();
   } catch (error) {
     state.apiError = error.message;
     if (isRetryableError(error)) {
@@ -442,6 +441,8 @@ async function refreshProgress() {
       state.offlineMode = Boolean(state.apiDataLoaded);
     }
     render();
+  } finally {
+    progressRefreshInFlight = false;
   }
 }
 
@@ -506,7 +507,7 @@ function header(title, back = "home", subtitle = "") {
 
 function progressBar(value) {
   const percent = Math.max(0, Math.min(100, Number(value) || 0));
-  return `<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></div>`;
+  return `<div class="progress" role="progressbar" aria-label="Progreso" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></div>`;
 }
 
 function percent(value) {
@@ -660,7 +661,7 @@ function threatsView() {
   const visible = entries.filter(entry => entry.kind === kind);
   const identified = visible.filter(entry => entry.is_identified).length;
   return `${header("Códex de amenazas", "codex")}
-    <div class="segment"><button type="button" data-threat-kind="Enemigos" class="${kind === "enemy" ? "active" : ""}">Enemigos</button><button type="button" data-threat-kind="Jefes" class="${kind === "boss" ? "active" : ""}">Jefes</button></div>
+    <div class="segment"><button type="button" data-threat-kind="Enemigos" aria-pressed="${kind === "enemy"}" class="${kind === "enemy" ? "active" : ""}">Enemigos</button><button type="button" data-threat-kind="Jefes" aria-pressed="${kind === "boss"}" class="${kind === "boss" ? "active" : ""}">Jefes</button></div>
     ${panel(`${identified} de ${visible.length} identificados`, true)}
     ${visible.length ? visible.map(entry => panel(`
       <button class="item-detail" type="button" data-detail="threat" data-id="${escapeHtml(entry.id)}">
@@ -721,7 +722,7 @@ function memoriesView() {
   const unlocked = all.filter(item => item.is_unlocked).length;
   return `${header("Fragmentos de memoria", "codex")}
     ${panel(`<div class="panel-label">Fragmentos descifrados</div><strong>${unlocked} / ${all.length}</strong>${progressBar(all.length ? unlocked / all.length * 100 : 0)}`, true)}
-    <div class="segment memory-filters">${names.map(name => `<button type="button" data-memory-sector="${name}" class="${state.memorySector === name ? "active" : ""}">${name}</button>`).join("")}</div>
+    <div class="segment memory-filters">${names.map(name => `<button type="button" data-memory-sector="${name}" aria-pressed="${state.memorySector === name}" class="${state.memorySector === name ? "active" : ""}">${name}</button>`).join("")}</div>
     ${visible.length ? `<div class="codex-grid">${visible.map(item => `<button class="panel codex-card ${item.is_unlocked ? "" : "locked"}" type="button" data-detail="memory" data-id="${escapeHtml(item.id)}"><span class="item-icon">${item.is_unlocked ? "▣" : "?"}</span><strong>${escapeHtml(item.is_unlocked ? item.title : "???")}</strong></button>`).join("")}</div>` : panel("No hay registros en esta sección.")}
     ${navCard("Volver al códex", "Archivos identificados", "codex")}`;
 }
@@ -792,7 +793,7 @@ function skillsView() {
 function leaderboardView() {
   const rows = state.leaderboard.entries || [];
   return `${header("Ránking", "home")}
-    <div class="segment">${["Global", "Amigos", "Semanal"].map(scope => `<button type="button" data-rank="${scope}" class="${state.rankScope === scope ? "active" : ""}">${scope}</button>`).join("")}</div>
+    <div class="segment">${["Global", "Amigos", "Semanal"].map(scope => `<button type="button" data-rank="${scope}" aria-pressed="${state.rankScope === scope}" class="${state.rankScope === scope ? "active" : ""}">${scope}</button>`).join("")}</div>
     ${rows.length ? rows.map(row => panel(`<div class="leaderboard-row"><strong class="rank">#${row.rank}</strong><strong>${escapeHtml(row.name)}</strong><div><span class="eyebrow">PUNTAJE</span><br>${Number(row.score).toLocaleString("es-MX")}</div></div>`, row.name === state.account?.username)).join("") : panel("Aún no hay operadores en este ránking.")}
     ${panel(`<strong>Tu posición: ${state.leaderboard.player_rank || "—"}</strong><p class="eyebrow">Puntaje: ${Number(state.leaderboard.player_score || 0).toLocaleString("es-MX")}</p>`, true)}`;
 }
@@ -803,7 +804,7 @@ function profileView() {
   const avatar = profile.avatar_id || "m4";
   return `${header("Perfil", "home")}
     ${panel(`<div class="avatar-profile">${escapeHtml(avatar.toUpperCase())}</div><h2>${escapeHtml(account.username || "Operador")}</h2><p class="eyebrow">Toca un avatar para cambiarlo</p>
-      <div class="avatar-picker">${["m4", "sentinel", "a7", "r5", "scavenger"].map(id => `<button type="button" class="avatar-option ${avatar === id ? "active" : ""}" data-avatar="${id}" aria-label="Elegir avatar ${id}">${id.toUpperCase()}</button>`).join("")}</div>`, true)}
+      <div class="avatar-picker">${["m4", "sentinel", "a7", "r5", "scavenger"].map(id => `<button type="button" class="avatar-option ${avatar === id ? "active" : ""}" data-avatar="${id}" aria-pressed="${avatar === id}" aria-label="Elegir avatar ${id}">${id.toUpperCase()}</button>`).join("")}</div>`, true)}
     ${metric("Usuario", account.username || "—")}
     ${metric("Correo", account.email || "—")}
     ${metric("Cuenta creada", account.created_at ? new Date(account.created_at).toLocaleDateString("es-MX") : "—")}
@@ -850,6 +851,12 @@ function aboutSoftwareView() {
   ];
   return `${header("Acerca del software", "settings")}
     ${panel(`<h2>Ficha técnica</h2>${items.map(([label, value]) => `<p><span class="eyebrow">${label}</span><br><strong>${value}</strong></p>`).join("")}`, true)}
+    ${panel(`<h2>Arquitectura PWA</h2>
+      <p>La interfaz estática forma el App Shell; JavaScript renderiza las vistas en el cliente (CSR) y consulta los datos privados mediante la API REST después de iniciar sesión. No se usa SSR/ISR porque el companion no ofrece contenido privado indexable.</p>
+      <p>El Service Worker usa Network First para navegación, Stale-While-Revalidate para código y estilos, y Cache First para fuentes e imágenes. IndexedDB conserva la última copia de datos por cuenta y una cola de cambios offline; Background Sync la envía al recuperar conexión, con el evento online como alternativa.</p>
+      <p>Se eligió PWA frente a una web tradicional por la instalación y el uso offline, y frente a una app nativa porque una sola interfaz funciona en distintos dispositivos con APIs web y permisos explícitos. Las funciones de red y dispositivo en producción requieren HTTPS.</p>`, true)}
+    ${panel(`<h2>Entorno y diseño adaptable</h2>
+      <p>Flujo de desarrollo: VS Code, Node.js 20+, Git/GitHub y Chrome DevTools. El diseño responsivo se adapta a móvil y escritorio; el manifiesto declara nombre, iconos, colores, start_url y modo standalone.</p>`, true)}
     <h2 class="section-heading">CARACTERÍSTICAS CLAVE</h2>
     ${features.map(([title, detail]) => panel(`<strong>${title}</strong><p class="eyebrow">${detail}</p>`)).join("")}
     ${navCard("Créditos del estudio", "Conoce al equipo de desarrollo", "about-team")}
@@ -924,8 +931,8 @@ function render() {
   const showNav = signedIn && !PUBLIC_ROUTES.has(state.section);
   bottomNav.hidden = !showNav;
   bottomNav.innerHTML = showNav ? nav.map(item =>
-    `<button type="button" class="nav-button ${state.section === item.id ? "active" : ""}" data-nav="${item.id}" aria-label="${item.label}">
-      <span class="nav-icon">${item.icon}</span><span>${item.label}</span>
+    `<button type="button" class="nav-button ${state.section === item.id ? "active" : ""}" data-nav="${item.id}" aria-label="${item.label}" ${state.section === item.id ? 'aria-current="page"' : ""}>
+      <span class="nav-icon" aria-hidden="true">${item.icon}</span><span>${item.label}</span>
     </button>`
   ).join("") : "";
   document.body.classList.toggle("crt-disabled", !state.settings.crt_enabled);

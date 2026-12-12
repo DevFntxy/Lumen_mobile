@@ -1,11 +1,11 @@
-const CACHE = "lumen-pwa-v15";
+const CACHE = "lumen-pwa-v17";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=8",
-  "./config.js?v=3",
+  "./styles.css?v=9",
+  "./config.js?v=4",
   "./offline-store.js?v=1",
-  "./app.js?v=13",
+  "./app.js?v=14",
   "./manifest.json",
   "./assets/PixelifySans-Regular.ttf",
   "./assets/PixelifySans-Bold.ttf",
@@ -14,7 +14,8 @@ const APP_SHELL = [
   "./icons/Icon-maskable-192.png",
   "./icons/Icon-maskable-512.png"
 ];
-const STATIC_DESTINATIONS = new Set(["script", "style", "font", "image"]);
+const CACHE_FIRST_DESTINATIONS = new Set(["font", "image"]);
+const STALE_WHILE_REVALIDATE_DESTINATIONS = new Set(["script", "style"]);
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(APP_SHELL)));
@@ -49,6 +50,18 @@ async function networkFirst(request) {
   }
 }
 
+async function cacheFirst(request) {
+  const cached = await caches.match(request);
+  if (cached) return cached;
+
+  const response = await fetch(request);
+  if (response.ok) {
+    const cache = await caches.open(CACHE);
+    await cache.put(request, response.clone());
+  }
+  return response;
+}
+
 async function staleWhileRevalidate(event) {
   const request = event.request;
   const cache = await caches.open(CACHE);
@@ -74,7 +87,12 @@ self.addEventListener("fetch", event => {
 
   if (request.mode === "navigate") {
     event.respondWith(networkFirst(request));
-  } else if (STATIC_DESTINATIONS.has(request.destination) || url.pathname.endsWith("/config.js")) {
+  } else if (CACHE_FIRST_DESTINATIONS.has(request.destination)) {
+    event.respondWith(cacheFirst(request));
+  } else if (
+    STALE_WHILE_REVALIDATE_DESTINATIONS.has(request.destination) ||
+    url.pathname.endsWith("/config.js")
+  ) {
     event.respondWith(staleWhileRevalidate(event));
   }
 });

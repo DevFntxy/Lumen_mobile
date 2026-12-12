@@ -3,11 +3,45 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 const projectDirectory = dirname(dirname(fileURLToPath(import.meta.url)));
 const outputDirectory = join(projectDirectory, "dist");
 const buildScript = join(projectDirectory, "scripts", "build.mjs");
+
+test("manifest has the install metadata and correctly sized icons", () => {
+  const manifest = JSON.parse(readFileSync(join(projectDirectory, "manifest.json"), "utf8"));
+  assert.equal(manifest.name, "LUMEN");
+  assert.equal(manifest.short_name, "LUMEN");
+  assert.equal(manifest.start_url, "./");
+  assert.equal(manifest.display, "standalone");
+  assert.ok(manifest.theme_color);
+  assert.ok(manifest.background_color);
+  const document = readFileSync(join(projectDirectory, "index.html"), "utf8");
+  assert.match(document, new RegExp(`<meta name="theme-color" content="${manifest.theme_color}">`));
+  assert.ok(manifest.icons.some(icon => icon.purpose.includes("maskable")));
+
+  for (const icon of manifest.icons) {
+    const [width, height] = icon.sizes.split("x").map(Number);
+    const image = readFileSync(join(projectDirectory, icon.src));
+    assert.equal(image.toString("hex", 0, 8), "89504e470d0a1a0a");
+    assert.equal(image.readUInt32BE(16), width, `${icon.src} width`);
+    assert.equal(image.readUInt32BE(20), height, `${icon.src} height`);
+  }
+});
+
+test("local API config follows the PWA host on port 8000", () => {
+  const configSource = readFileSync(join(projectDirectory, "config.js"), "utf8");
+  for (const [pageUrl, expectedApiUrl] of [
+    ["http://localhost:5000/", "http://localhost:8000"],
+    ["http://172.26.62.55:5000/", "http://172.26.62.55:8000"]
+  ]) {
+    const window = { location: { href: pageUrl } };
+    runInNewContext(configSource, { window, URL });
+    assert.equal(window.LUMEN_CONFIG.apiBaseUrl, expectedApiUrl);
+  }
+});
 
 test("production build requires a public HTTPS API", () => {
   const result = spawnSync(process.execPath, [buildScript], {
